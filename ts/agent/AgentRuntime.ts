@@ -119,7 +119,8 @@ export class AgentRuntime {
                 const timer = setTimeout(()=>controller.abort(new Error("Model request timed out")),timeout);
                 let reply: Reply;
                 try {
-                    const resp = await this.transport(this.config.endpoint ?? "./api/agent/chat",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(request),signal});
+                    // Web IDL fetch requires the global receiver in browsers, including when injected.
+                    const resp = await this.transport.call(globalThis,this.config.endpoint ?? "./api/agent/chat",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(request),signal});
                     reply = await readReply(resp,signal,emit);
                 } finally { clearTimeout(timer); }
                 messages.push(reply.message);

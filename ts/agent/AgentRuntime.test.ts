@@ -50,6 +50,14 @@ describe("Agent runtime",()=>{
         expect(await first).toMatchObject({status:"cancelled"});
         expect(await runtime.run("retry")).toMatchObject({status:"complete"});
     });
+    it("invokes transport with the global receiver required by browser fetch",async()=>{
+        const transport:typeof fetch=async function(this: unknown) {
+            if(this!==globalThis)throw new TypeError("Illegal invocation");
+            return response([chunk({content:"ok"}),chunk({},"stop")]);
+        };
+        const runtime=new AgentRuntime({model:"mock"},tools,()=>null,transport);
+        expect(await runtime.run("test")).toMatchObject({status:"complete",text:"ok"});
+    });
     it("does not execute a batch above the tool budget",async()=>{
         const transport:typeof fetch=async()=>response([chunk({tool_calls:[{index:0,id:"a",function:{name:"probe",arguments:"{}"}},{index:1,id:"b",function:{name:"probe",arguments:"{}"}}]}),chunk({},"tool_calls")]);
         let count=0;
