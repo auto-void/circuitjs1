@@ -20,7 +20,9 @@ const upstream=http.createServer(async(req,res)=>{
         assert.equal(req.url,"/v1/chat/completions");
         assert.equal(req.headers.authorization,"Bearer test-secret");
         let text="";for await(const chunk of req)text+=chunk;
-        assert.equal(JSON.parse(text).model,"mock-fpk");
+        const payload=JSON.parse(text);
+        assert.equal(payload.model,"mock-fpk");
+        assert.ok(!Object.hasOwn(payload,"csrf_token"),"gateway token must not reach CPA");
         seen++;
         res.writeHead(200,{"Content-Type":"application/json"});
         res.end(JSON.stringify({choices:[{message:{role:"assistant",content:"FPK gateway verified"},finish_reason:"stop"}]}));
@@ -29,16 +31,18 @@ const upstream=http.createServer(async(req,res)=>{
 upstream.listen(0,"127.0.0.1");await once(upstream,"listening");
 const env={...process.env,TRIM_APPDEST:app,TRIM_PKGVAR:data,wizard_llm_api_url:"http://127.0.0.1:"+upstream.address().port+"/v1",wizard_llm_api_key:"test-secret",wizard_llm_model:"mock-fpk"};
 const command=(name,arg)=>execFileSync(path.join(pkg,"cmd",name),arg?[arg]:[],{env,stdio:"pipe",timeout:20000});
-function socketRequest(url,headers={}){
+function socketRequest(url,headers={},body=null,method="GET"){
     return new Promise((resolve,reject)=>{
-        const q=http.get({socketPath:socket,path:url,headers},r=>{
+        const q=http.request({socketPath:socket,path:url,headers,method},r=>{
             let body="";r.on("data",b=>body+=b);r.on("end",()=>resolve({status:r.statusCode,headers:r.headers,body}));
-        });q.on("error",reject);
+        });q.on("error",reject);q.end(body);
     });
 }
-// Simulate fnOS forwarding the original URL and authenticated identity over Unix socket.
+// Simulate fnOS rewriting Host and stripping Fetch Metadata on HTTP, while preserving Origin and identity.
 const proxy=http.createServer((req,res)=>{
-    const q=http.request({socketPath:socket,path:req.url,method:req.method,headers:{...req.headers,"x-trim-uid":"1000","x-trim-username":"test"}},r=>{
+    const headers={...req.headers,host:"fnos-gateway.internal","x-trim-uid":"1000","x-trim-username":"test"};
+    delete headers["sec-fetch-site"];
+    const q=http.request({socketPath:socket,path:req.url,method:req.method,headers},r=>{
         res.writeHead(r.statusCode,r.headers);r.pipe(res);
     });
     q.on("error",()=>{if(!res.headersSent)res.writeHead(502);res.end();});
@@ -65,6 +69,20 @@ try{
     assert.equal((await socketRequest(prefix+"/api/agent/config")).status,401);
     const cfg=await socketRequest(prefix+"/api/agent/config",{"x-trim-uid":"1000"});
     assert.equal(cfg.status,200);assert.equal(JSON.parse(cfg.body).model,"mock-fpk");assert.ok(!cfg.body.includes("test-secret"));
+    const token=JSON.parse(cfg.body).csrfToken;
+    assert.match(token,/^[a-f0-9]{64}$/);
+    const chat=prefix+"/api/agent/chat";
+    const headers={"x-trim-uid":"1000","Content-Type":"application/json",Origin:"http://nas.example:5666",Host:"fnos-gateway.internal"};
+    const prompt={model:"mock-fpk",messages:[{role:"user",content:"test"}]};
+    assert.equal((await socketRequest(chat,headers,JSON.stringify(prompt),"POST")).status,403,"missing CSRF token");
+    assert.equal((await socketRequest(chat,headers,JSON.stringify({...prompt,csrf_token:"0".repeat(64)}),"POST")).status,403,"invalid CSRF token");
+    assert.equal((await socketRequest(chat,{...headers,"Sec-Fetch-Site":"cross-site"},JSON.stringify({...prompt,csrf_token:token}),"POST")).status,403,"explicit cross-site request");
+    assert.equal((await socketRequest(chat,{"Content-Type":"application/json"},JSON.stringify({...prompt,csrf_token:token}),"POST")).status,401,"missing identity");
+    assert.equal((await socketRequest(prefix+"/api/agent/config",{"x-trim-uid":"1000","Sec-Fetch-Site":"cross-site"})).status,403);
+    const preflight=await socketRequest(chat,{...headers,"Access-Control-Request-Method":"POST"},null,"OPTIONS");
+    assert.equal(preflight.status,404);
+    assert.equal(preflight.headers["access-control-allow-origin"],undefined);
+    assert.equal(seen,0);
     assert.equal((await socketRequest(prefix+"/server/fnos-gateway.mjs")).status,404);
     proxy.listen(0,"127.0.0.1");await once(proxy,"listening");
     browser=await chromium.launch({headless:true});
@@ -83,7 +101,7 @@ try{
     assert.ok(!existsSync(socket));
     try{command("main","status");assert.fail("Stopped status unexpectedly succeeded");}catch(e){assert.equal(e.status,3);}
     if(upstreamError)throw upstreamError;
-    console.log("FPK smoke PASS: double gzip, checksum, install files, Unix socket, prefixed browser UI, gateway auth, CPA proxy, restart, stop");
+    console.log("FPK smoke PASS: double gzip, checksum, Unix socket, rewritten Host, stripped Fetch Metadata, CSRF token, gateway auth, CPA proxy, restart, stop");
 }finally{
     await browser?.close();
     if(started){try{command("main","stop");}catch{}}

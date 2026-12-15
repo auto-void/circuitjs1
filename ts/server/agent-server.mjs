@@ -1,4 +1,5 @@
 import http from "node:http";
+import {randomBytes,timingSafeEqual} from "node:crypto";
 import {createReadStream} from "node:fs";
 import {stat,realpath} from "node:fs/promises";
 import path from "node:path";
@@ -19,8 +20,14 @@ function validOrigin(req,gateway=false){
     if(!req.headers.origin)return true;
     try {
         const u=new URL(req.headers.origin);
-        return ["http:","https:"].includes(u.protocol)&&(u.host===req.headers.host||(gateway&&req.headers["sec-fetch-site"]==="same-origin"));
+        // fnOS may rewrite Host and strip Fetch Metadata, especially over HTTP.
+        // In gateway mode the authenticated bootstrap token below is mandatory.
+        return ["http:","https:"].includes(u.protocol)&&u.origin===req.headers.origin&&(gateway||u.host===req.headers.host);
     }catch{return false;}
+}
+function validToken(value,expected){
+    if(typeof value!=="string"||! /^[a-f0-9]{64}$/.test(value))return false;
+    return timingSafeEqual(Buffer.from(value,"hex"),Buffer.from(expected,"hex"));
 }
 async function body(req,limit){
     let total=0;const chunks=[];
@@ -76,6 +83,9 @@ export function createAgentServer(options={}){
     if(!Number.isFinite(timeout)||timeout<100||timeout>7200000)throw Error("Invalid CPA_TIMEOUT_MS");
     const prefix=options.gatewayPrefix??"";
     const gateway=!!prefix;
+    // The same-origin authenticated config endpoint issues a process-local CSRF token.
+    // Never forward it to the model provider or persist it in browser storage.
+    const csrfToken=gateway?randomBytes(32).toString("hex"):null;
     let active=0;
     async function chat(req,res){
         if(!validOrigin(req,gateway))return json(res,403,{error:{message:"Cross-origin request rejected"}});
@@ -89,7 +99,9 @@ export function createAgentServer(options={}){
         res.on("close",close);
         let timer,heartbeat;
         try{
-            const payload=requestPayload(await body(req,MAX_REQUEST),model);
+            const input=await body(req,MAX_REQUEST);
+            if(gateway&&!validToken(input?.csrf_token,csrfToken))return json(res,403,{error:{message:"Invalid gateway session token; refresh the application page"}});
+            const payload=requestPayload(input,model);
             if(signal.aborted)return;
             // Open SSE before waiting on CPA. Heartbeats are sent only before upstream
             // bytes are forwarded, so we never insert a comment inside a partial SSE line.
@@ -134,7 +146,10 @@ export function createAgentServer(options={}){
                 if(pathname.startsWith("/api/")&&!req.headers["x-trim-uid"]&&!req.headers["x-trim-username"])
                     return json(res,401,{error:{message:"请先登录 fnOS"}});
             }
-            if(pathname==="/api/agent/config"&&req.method==="GET")return json(res,200,{configured:!!url,model,timeoutMs:timeout});
+            if(pathname==="/api/agent/config"&&req.method==="GET"){
+                if(gateway&&!validOrigin(req,true))return json(res,403,{error:{message:"Cross-origin request rejected"}});
+                return json(res,200,{configured:!!url,model,timeoutMs:timeout,...(gateway?{csrfToken}:{})});
+            }
             if(pathname==="/api/agent/chat"&&req.method==="POST")return await chat(req,res);
             if(pathname.startsWith("/api/"))return json(res,404,{error:{message:"Unknown API route"}});
             if(!["GET","HEAD"].includes(req.method))return json(res,405,{error:{message:"Method not allowed"}});

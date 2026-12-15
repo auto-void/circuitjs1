@@ -13,7 +13,7 @@ export type AgentEvent =
     | {type: "tool_start"; id: string; name: string; arguments: unknown}
     | {type: "tool_end"; id: string; name: string; result: unknown}
     | {type: "end"; status: string};
-export type AgentOptions = {model: string; endpoint?: string; maxRounds?: number; maxToolCalls?: number; timeoutMs?: number; reasoningEffort?: string; system?: string};
+export type AgentOptions = {model: string; endpoint?: string; maxRounds?: number; maxToolCalls?: number; timeoutMs?: number; reasoningEffort?: string; csrfToken?: string; system?: string};
 export type ToolExecutor = (name: string, args: Record<string, unknown>, signal: AbortSignal) => Promise<unknown> | unknown;
 
 const MAX_RESPONSE = 4_000_000;
@@ -120,7 +120,7 @@ export class AgentRuntime {
                 let reply: Reply;
                 try {
                     // Web IDL fetch requires the global receiver in browsers, including when injected.
-                    const resp = await this.transport.call(globalThis,this.config.endpoint ?? "./api/agent/chat",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(request),signal});
+                    const resp = await this.transport.call(globalThis,this.config.endpoint ?? "./api/agent/chat",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({...request,...(this.config.csrfToken?{csrf_token:this.config.csrfToken}:{})}),signal});
                     reply = await readReply(resp,signal,emit);
                 } finally { clearTimeout(timer); }
                 messages.push(reply.message);

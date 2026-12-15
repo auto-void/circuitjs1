@@ -44,7 +44,7 @@ export function mountAgentPanel(api:API){
     const send=element("button","发送","agent-primary");send.type="submit";send.id="agent-send";send.disabled=true;
     controls.append(reset,cancel,send);composer.append(prompt,controls);
     panel.append(heading,status,settings,log,composer);document.body.append(toggle,panel);
-    let session:Session|undefined,signature="",busy=false,configured=false,checked=false,defaultModel="";
+    let session:Session|undefined,signature="",busy=false,configured=false,checked=false,defaultModel="",csrfToken:string|undefined;
     function show(open:boolean){panel.hidden=!open;toggle.setAttribute("aria-expanded",String(open));if(open){if(!checked)void refresh();prompt.focus();}}
     toggle.addEventListener("click",()=>show(panel.hasAttribute("hidden")));close.addEventListener("click",()=>show(false));
     // Keep editor keyboard shortcuts from consuming keys typed into the sidebar.
@@ -60,6 +60,7 @@ export function mountAgentPanel(api:API){
             const r=await fetch(new URL("./api/agent/config",location.href),{cache:"no-store"});
             if(!r.ok)throw Error("Backend unavailable");
             const data=await r.json();configured=data.configured===true;defaultModel=typeof data.model==="string"?data.model:"";
+            csrfToken=typeof data.csrfToken==="string"?data.csrfToken:undefined;
             model.placeholder=defaultModel||"填写模型 ID";
             if(typeof data.timeoutMs==="number")timeout.value=String(Math.min(120,Math.max(1,Math.ceil(data.timeoutMs/60000))));
             status.textContent=configured?"CPA 服务已配置（尚未发起模型请求）":"服务端尚未配置 CPA_BASE_URL";
@@ -80,7 +81,7 @@ export function mountAgentPanel(api:API){
     composer.addEventListener("submit",async e=>{
         e.preventDefault();if(busy||!configured)return;
         const text=prompt.value.trim();if(!text)return;
-        const options:AgentOptions={model:model.value.trim()||defaultModel,reasoningEffort:effort.value||undefined,maxRounds:Number(rounds.value),maxToolCalls:Number(calls.value),timeoutMs:Number(timeout.value)*60000};
+        const options:AgentOptions={model:model.value.trim()||defaultModel,csrfToken,reasoningEffort:effort.value||undefined,maxRounds:Number(rounds.value),maxToolCalls:Number(calls.value),timeoutMs:Number(timeout.value)*60000};
         if(!options.model){status.textContent="请填写模型 ID";settings.open=true;return;}
         const key=JSON.stringify(options);
         try{
