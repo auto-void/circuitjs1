@@ -46,11 +46,16 @@ const proxy=http.createServer((req,res)=>{
 });
 let browser,started=false;
 try{
-    execFileSync("tar",["-xf",packageFile,"-C",pkg]);
+    assert.deepEqual([...readFileSync(packageFile).subarray(0,3)],[0x1f,0x8b,0x08],"FPK outer archive must be gzip");
+    execFileSync("gzip",["-t",packageFile]);
+    execFileSync("tar",["-xzf",packageFile,"-C",pkg]);
     const manifest=readFileSync(path.join(pkg,"manifest"),"utf8");
     assert.match(manifest,/appname\s*=\s*CircuitJSAgent/);
     assert.match(manifest,/install_dep_apps\s*=\s*nodejs_v22/);
-    const hash=createHash("md5").update(readFileSync(path.join(pkg,"app.tgz"))).digest("hex");
+    const inner=readFileSync(path.join(pkg,"app.tgz"));
+    assert.deepEqual([...inner.subarray(0,3)],[0x1f,0x8b,0x08],"app.tgz must be gzip");
+    execFileSync("gzip",["-t",path.join(pkg,"app.tgz")]);
+    const hash=createHash("md5").update(inner).digest("hex");
     assert.match(manifest,new RegExp("checksum\\s*=\\s*"+hash));
     execFileSync("tar",["-xzf",path.join(pkg,"app.tgz"),"-C",app]);
     for(const p of ["www/circuitjs.html","server/fnos-gateway.mjs","COPYING.txt"])assert.ok(existsSync(path.join(app,p)),p);
@@ -78,7 +83,7 @@ try{
     assert.ok(!existsSync(socket));
     try{command("main","status");assert.fail("Stopped status unexpectedly succeeded");}catch(e){assert.equal(e.status,3);}
     if(upstreamError)throw upstreamError;
-    console.log("FPK smoke PASS: checksum, install files, Unix socket, prefixed browser UI, gateway auth, CPA proxy, restart, stop");
+    console.log("FPK smoke PASS: double gzip, checksum, install files, Unix socket, prefixed browser UI, gateway auth, CPA proxy, restart, stop");
 }finally{
     await browser?.close();
     if(started){try{command("main","stop");}catch{}}

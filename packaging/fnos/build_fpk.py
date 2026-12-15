@@ -13,7 +13,7 @@ import zlib
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 NAME = "CircuitJSAgent"
-VERSION = "0.1.0"
+VERSION = "0.1.1"
 PREFIX = "/app/" + NAME
 
 def write_text(root, rel, value, executable=False):
@@ -48,8 +48,9 @@ def icon(size):
         return struct.pack(">I",len(data))+tag+data+struct.pack(">I",zlib.crc32(tag+data)&0xffffffff)
     return b"\x89PNG\r\n\x1a\n"+chunk(b"IHDR",struct.pack(">IIBBBBB",size,size,8,6,0,0,0))+chunk(b"IDAT",zlib.compress(b"".join(pixels),9))+chunk(b"IEND",b"")
 
-def tar(path, cwd, names, compressed=False):
-    subprocess.run(["tar","--format=gnu","--owner=0","--group=0","--numeric-owner","-czf" if compressed else "-cf",str(path),"-C",str(cwd),*names],check=True)
+def tar_gzip(path, cwd, names):
+    # Both FPK and app.tgz must be gzip-compressed TAR archives.
+    subprocess.run(["tar","--format=gnu","--owner=0","--group=0","--numeric-owner","-czf",str(path),"-C",str(cwd),*names],check=True)
 
 def build(out):
     dist=ROOT/"ts"/"dist"
@@ -102,7 +103,7 @@ def build(out):
         write_json(pkg,"wizard/upgrade",[{"stepTitle":"更新","items":[{"type":"tips","helpText":"更新会短暂停止服务，请先保存正在编辑的电路。"}]}])
         write_json(pkg,"wizard/uninstall",[{"stepTitle":"卸载","items":[{"type":"tips","helpText":"只卸载 CircuitJS Agent，不影响其他 CircuitJS 应用。"}]}])
         inner=pkg/"app.tgz"
-        tar(inner,app,["."],True)
+        tar_gzip(inner,app,["."])
         checksum=hashlib.md5(inner.read_bytes()).hexdigest()
         manifest={
             "appname":NAME,"version":VERSION,"display_name":"CircuitJS Agent",
@@ -115,7 +116,10 @@ def build(out):
         }
         write_text(pkg,"manifest","".join(f"{key:<22} = {value}\n" for key,value in manifest.items()))
         target=out/f"{NAME}_{VERSION}_x86.fpk"
-        tar(target,pkg,["ICON.PNG","ICON_256.PNG","app.tgz","cmd","config","manifest","ui","wizard"])
+        tar_gzip(target,pkg,["ICON.PNG","ICON_256.PNG","app.tgz","cmd","config","manifest","ui","wizard"])
+        # Validate the actual compression format, not auto-detected tar extraction.
+        subprocess.run(["gzip","-t",str(target)],check=True)
+        subprocess.run(["tar","-tzf",str(target)],check=True,stdout=subprocess.DEVNULL)
         print(target)
 
 if __name__=="__main__":
