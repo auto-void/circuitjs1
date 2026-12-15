@@ -24,6 +24,12 @@ type ComponentRecord = {
     id:string; uid:string; ref:string; type:string; xmlType:string; parameters:Record<string,ParameterValue|null>;
     ports:PortRecord[]; label:string|null; current:number|null;
 };
+type TopologyTerminal={id:string;uid:string;ref:string;pin:number;label:string|null};
+type TopologyNet={netId:string;nativeIndex:number;ground:boolean;terminals:TopologyTerminal[]};
+type TopologyOmission={uid:string;ref:string;reason:string};
+type TopologyResult=
+    |{available:false;reason:string;nets:TopologyNet[];omitted:TopologyOmission[]}
+    |{available:true;revision:string;source:string;netIdScope:string;fullyCovered:boolean;nets:TopologyNet[];omitted:TopologyOmission[];unconnectedSeedIndices:number[];limitations:string};
 type ParameterPatch={op:"set_parameters";id:string;parameters:Record<string,ParameterValue>}|{op:"set_ref";id:string;ref:string};
 type ValidationMode="none"|"compatible"|"strict";
 function requireCondition(ok: unknown, message: string): asserts ok { if (!ok) throw new Error(message); }
@@ -213,16 +219,14 @@ export class AgentCircuitAPI {
         this.observedDesign=null;
         return {applied:true,revision:this.observeDesign().revision,updatedIds:plan.map(p=>p.id),statePolicy:"native parameter writes; paused and marked for reanalysis; not a solver checkpoint",warnings};
     }
-    queryTopology(){
+    queryTopology():TopologyResult{
         this.editable();
         requireCondition(!this.app.simIsRunning(),"Pause before querying topology");
         const s=this.status(),sim=this.app.sim;
         if(s.analysisPending||s.error||sim.needsStamp||this.app.consoleExceptionOccurred||!(s.time!==null&&s.time>0))
             return {available:false,reason:"Run a successful transient after the last circuit edit; native node analysis is not current",nets:[],omitted:[]};
         const design=this.observeDesign();
-        type Terminal={id:string;uid:string;ref:string;pin:number;label:string|null};
-        type Net={netId:string;nativeIndex:number;ground:boolean;terminals:Terminal[]};
-        const nets=new Map<object,Net>(),nativeNodes=new Set(sim.nodeList),omitted:{uid:string;ref:string;reason:string}[]=[];
+        const nets=new Map<object,TopologyNet>(),nativeNodes=new Set(sim.nodeList),omitted:TopologyOmission[]=[];
         let totalPins=0;
         for(const elm of this.app.elmList){
             const identity=identityOf(elm),count=elm.getPostCount();

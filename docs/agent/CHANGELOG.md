@@ -52,3 +52,5 @@
 - Top-level persistent UID/ref metadata in full native XML with duplicate/format validation and permissive repair; retain/paste identity reset and comparison-dump exclusion. Old live IDs and current revision contract preserved.
 - Revision-checked ref rename and append, native analyzed scalar topology query (unavailable if stale, bus omitted).
 - Added identity unit tests and native roundtrip, duplicate import, labeled/ground topology, stale revision/append browser tests. Full UI copy/undo verification, nested identity, full structural transaction and semantic diff still deferred. Pending CI.
+
+- CI [#25](https://github.com/auto-void/circuitjs1/actions/runs/49608618355) failed at tsc TS7018 (untyped empty nets/omitted arrays in queryTopology unavailable branch). Added explicit discriminated TopologyResult and shared terminal/net/omission types. Strict checking retained; functional tests not executed in #25. Fix pending new CI.
