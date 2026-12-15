@@ -1340,3 +1340,35 @@ html.sidebarCollapsed .sidebarResizer:not(.dragging) {
     color: var(--text);
     padding-right: 10px;
 }
+
+/* CircuitJS Agent: an opt-in overlay, leaving native editor sizing and menus unchanged. */
+.agent-toggle,.agent-panel { font: 13px var(--font-ui,system-ui,sans-serif); color:var(--text); }
+.agent-toggle { position:fixed; right:18px; bottom:18px; z-index:160; padding:10px 15px; border:1px solid var(--border-strong); border-radius:20px; background:var(--surface); box-shadow:var(--shadow); cursor:pointer; font-weight:600; }
+.agent-panel { position:fixed; z-index:161; right:12px; top:12px; bottom:62px; width:min(400px,calc(100vw - 24px)); display:flex; flex-direction:column; background:var(--surface); border:1px solid var(--border); border-radius:12px; box-shadow:var(--shadow); overflow:hidden; }
+.agent-panel[hidden] { display:none; }
+.agent-panel * { box-sizing:border-box; }
+.agent-header { display:flex; justify-content:space-between; align-items:center; padding:14px 16px; border-bottom:1px solid var(--border); }
+.agent-header strong { font-size:16px; display:block; }
+.agent-header small { color:var(--text-muted); display:block; margin-top:4px; }
+.agent-panel button { font:inherit; padding:6px 10px; border:1px solid var(--border); border-radius:6px; background:var(--surface-raised); color:var(--text); cursor:pointer; }
+.agent-panel button:disabled { opacity:.5; cursor:default; }
+.agent-panel button.agent-primary { background:var(--accent); color:var(--accent-text); border-color:var(--accent); }
+.agent-status { padding:9px 16px; color:var(--text-muted); font-size:12px; border-bottom:1px solid var(--border); overflow-wrap:anywhere; }
+.agent-settings { padding:10px 16px; border-bottom:1px solid var(--border); flex-shrink:0; max-height:35%; overflow:auto; }
+.agent-settings summary,.agent-tool summary { cursor:pointer; }
+.agent-field { display:flex; align-items:center; gap:10px; justify-content:space-between; margin-top:8px; }
+.agent-field input,.agent-field select { width:56%; min-width:0; }
+.agent-panel input,.agent-panel select,.agent-panel textarea { font:inherit; color:var(--text); background:var(--bg); border:1px solid var(--border); border-radius:6px; padding:7px 9px; }
+.agent-log { flex:1; min-height:0; padding:14px; overflow:auto; user-select:text; }
+.agent-hint { color:var(--text-muted); line-height:1.6; padding:4px 2px; }
+.agent-message { margin:0 0 12px; padding:10px 11px; border-radius:8px; background:var(--bg-chrome); }
+.agent-user { background:var(--accent-subtle); }
+.agent-message strong { display:block; margin-bottom:5px; font-size:12px; }
+.agent-content { white-space:pre-wrap; overflow-wrap:anywhere; line-height:1.55; }
+.agent-error { color:var(--danger); }
+.agent-tool { margin:0 0 8px; padding:8px 10px; border:1px solid var(--border); border-radius:6px; color:var(--text-muted); }
+.agent-tool pre { white-space:pre-wrap; overflow-wrap:anywhere; max-height:240px; overflow:auto; font-size:11px; color:var(--text); }
+.agent-composer { border-top:1px solid var(--border); padding:12px; margin:0; }
+.agent-composer textarea { display:block; resize:vertical; width:100%; min-height:64px; max-height:180px; }
+.agent-controls { display:flex; justify-content:flex-end; gap:8px; margin-top:8px; }
+.agent-controls #agent-reset { margin-right:auto; }

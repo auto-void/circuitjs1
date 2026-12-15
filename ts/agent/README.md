@@ -1,0 +1,16 @@
+# CircuitJS Agent Alpha
+
+Build the TypeScript app and start the same-origin Node 22 server:
+
+    cd ts
+    npm ci
+    npm run build
+    CPA_BASE_URL=http://127.0.0.1:8317/v1 CPA_API_KEY=your-key CPA_MODEL=your-model npm run start:agent
+
+Open http://127.0.0.1:8080/ and click **AI Agent** at the bottom right. Set model/effort and limits as needed. Model settings changes start a new conversation, but do not clear the circuit. The default API base should include /v1 when required by the upstream. A complete /chat/completions URL also works.
+
+Environment: CPA_BASE_URL, CPA_API_KEY, CPA_MODEL, CPA_TIMEOUT_MS (default 1800000), HOST (default 127.0.0.1), PORT (default 8080). Credentials are used only by the server, not returned to the browser. Do not commit credentials. For deployment, configure authentication and access control at the gateway; this standalone alpha has no user authentication. Only bind to a trusted interface. No FPK packaging yet.
+
+The proxy forwards SSE, including tool deltas, and adapts non-stream JSON replies into SSE. It sends an initial comment and waiting heartbeats until upstream streaming starts; cancellation closes the upstream fetch. The browser panel uses a bounded multi-turn tool loop. Cancel does not roll back prior circuit edits. Complex elements can still be loaded via native netlist; structured editing covers a small initial set. UI is an overlay and does not resize the editor.
+
+CI: existing baseline, native bridge, multi-round integration, and a real local HTTP proxy + browser panel test with a mock CPA. No external API key needed.

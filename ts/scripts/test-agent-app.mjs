@@ -1,0 +1,78 @@
+import {chromium} from "playwright";
+import {createServer} from "node:http";
+import {once} from "node:events";
+import {strict as assert} from "node:assert";
+import {createAgentServer} from "../server/agent-server.mjs";
+let calls=0, failure, abortObserved=false, slowStarted=false;
+const upstream=createServer(async(req,res)=>{
+    try{
+        assert.equal(req.url,"/v1/chat/completions");
+        assert.equal(req.headers.authorization,"Bearer mock-secret");
+        const chunks=[];for await(const chunk of req)chunks.push(chunk);
+        const body=JSON.parse(Buffer.concat(chunks).toString());
+        assert.equal(body.model,"mock-cpa");assert.equal(body.stream,true);
+        assert.equal(body.reasoning_effort,"high");
+        const user=body.messages.filter(m=>m.role==="user").at(-1).content;
+        if(user==="cancel test"){
+            slowStarted=true;
+            res.on("close",()=>{abortObserved=true;});
+            return;
+        }
+        const last=body.messages.at(-1);
+        if(++calls===1){
+            assert.equal(last.role,"user");
+            res.writeHead(200,{"Content-Type":"text/event-stream"});
+            const pieces=[
+                {choices:[{delta:{tool_calls:[{index:0,id:"call_status",type:"function",function:{name:"sta",arguments:"{"}}]},finish_reason:null}]},
+                {choices:[{delta:{tool_calls:[{index:0,function:{name:"tus",arguments:"}"}}]},finish_reason:null}]},
+                {choices:[{delta:{},finish_reason:"tool_calls"}]}
+            ];
+            for(const p of pieces)res.write("data: "+JSON.stringify(p)+"\n\n");
+            res.end("data: [DONE]\n\n");
+        }else{
+            assert.equal(last.role,"tool");assert.equal(last.tool_call_id,"call_status");
+            assert.equal(JSON.parse(last.content).ok,true);
+            res.writeHead(200,{"Content-Type":"application/json"});
+            res.end(JSON.stringify({choices:[{message:{role:"assistant",content:"Proxy and tool verified"},finish_reason:"stop"}]}));
+        }
+    }catch(e){failure=e;res.writeHead(500);res.end("mock assertion failed");}
+});
+upstream.listen(0,"127.0.0.1");await once(upstream,"listening");
+const app=createAgentServer({baseURL:"http://127.0.0.1:"+upstream.address().port+"/v1",apiKey:"mock-secret",model:"mock-cpa",timeoutMs:15000});
+app.listen(0,"127.0.0.1");await once(app,"listening");
+const base="http://127.0.0.1:"+app.address().port;
+let browser;
+try{
+    const config=await (await fetch(base+"/api/agent/config")).text();
+    assert.equal(JSON.parse(config).model,"mock-cpa");assert.ok(!config.includes("mock-secret"));
+    assert.equal((await fetch(base+"/api/agent/chat",{method:"POST",headers:{"Content-Type":"application/json",Origin:"https://other.example"},body:"{}"})).status,403);
+    browser=await chromium.launch({headless:true});
+    const page=await browser.newPage({viewport:{width:1280,height:800}});
+    await page.goto(base+"/circuitjs.html");
+    await page.locator("#circuit-agent-toggle").click();
+    await page.locator("#agent-send").waitFor({state:"visible"});
+    await page.waitForFunction(()=>!document.querySelector("#agent-send").disabled);
+    await page.locator(".agent-settings summary").click();
+    await page.locator("#agent-effort").selectOption("high");
+    await page.locator("#agent-prompt").fill("Inspect current circuit");
+    await page.locator("#agent-send").click();
+    await page.getByText("Proxy and tool verified",{exact:true}).waitFor({timeout:20000});
+    await page.waitForFunction(()=>document.querySelector("#agent-status").textContent.includes("已完成"));
+    assert.equal(calls,2);
+    assert.match(await page.locator("#agent-status").textContent(),/2 轮 · 1 次工具/);
+    await page.screenshot({path:"../ci-results/agent-panel.png"});
+    await page.locator("#agent-prompt").fill("cancel test");
+    await page.locator("#agent-send").click();
+    for(let i=0;i<100&&!slowStarted;i++)await new Promise(r=>setTimeout(r,50));
+    assert.ok(slowStarted,"upstream request started");
+    await page.locator("#agent-cancel").click();
+    await page.waitForFunction(()=>document.querySelector("#agent-status").textContent.includes("已停止"));
+    for(let i=0;i<100&&!abortObserved;i++)await new Promise(r=>setTimeout(r,50));
+    assert.ok(abortObserved,"cancellation reached upstream");
+    if(failure)throw failure;
+    console.log("Agent app proxy + UI PASS: SSE, tool roundtrip, JSON fallback, server-only key, cancellation");
+}finally{
+    await browser?.close();
+    app.closeAllConnections();upstream.closeAllConnections();
+    await Promise.all([new Promise(r=>app.close(r)),new Promise(r=>upstream.close(r))]);
+}

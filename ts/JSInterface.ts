@@ -22,6 +22,7 @@ import { measureFrequency } from "./FrequencyMeter";
 import { AgentCircuitAPI } from "./agent/AgentCircuitAPI";
 import { makeCircuitRuntime } from "./agent/CircuitTools";
 import type { AgentOptions } from "./agent/AgentRuntime";
+import { mountAgentPanel } from "./agent/AgentPanel";
 
 export class JSInterface {
     app: any;
@@ -107,6 +108,8 @@ export class JSInterface {
             importCircuit:  (circuit: string, subcircuitsOnly: boolean) => that.importCircuitFromText(circuit, subcircuitsOnly),
             measureFrequency: (values: ArrayLike<number>, times?: ArrayLike<number> | number) => measureFrequency(values, times),
         };
+        if (new URLSearchParams(location.search).get("headless") !== "1")
+            mountAgentPanel((window as any).CircuitJS1.agent);
         const hook = (window as any).oncircuitjsloaded;
         if (hook)
             hook((window as any).CircuitJS1);
