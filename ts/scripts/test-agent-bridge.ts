@@ -1,0 +1,54 @@
+import { chromium } from "playwright";
+import { startServer } from "./testBrowser";
+
+const server = await startServer(true);
+let browser;
+try {
+    browser = await chromium.launch({headless: true});
+    const page = await browser.newPage();
+    await page.goto(new URL("circuitjs.html", server.base).href);
+    await page.waitForFunction(() => Boolean((window as any).CircuitJS1?.agent), null, {timeout: 20000});
+    const result = await page.evaluate(async () => {
+        const a = (window as any).CircuitJS1.agent;
+        const check = (ok: unknown, message: string) => { if (!ok) throw Error(message); };
+        await a.loadCircuit("$ 1 0.000005 10.20027730826997 50 5 50\n");
+        check(a.listComponents().length === 0, "empty circuit");
+        check(a.catalog().structured.ResistorElm.resistance === "positive", "catalog");
+        const [v, r1, r2, g] = a.addComponents([
+            {type: "DCVoltageElm", x: 64, y: 128, x2: 64, y2: 64, parameters: {maxVoltage: 5}},
+            {type: "ResistorElm", x: 256, y: 64, x2: 320, y2: 64, parameters: {resistance: 1000}},
+            {type: "ResistorElm", x: 256, y: 192, x2: 320, y2: 192, parameters: {resistance: 1000}},
+            {type: "GroundElm", x: 64, y: 256, x2: 64, y2: 288},
+        ]);
+        // For DCVoltageElm the first terminal is negative and second positive.
+        a.connect([{id:v,pin:1},{id:r1,pin:0}], "VIN");
+        a.connect([{id:r1,pin:1},{id:r2,pin:0}], "VOUT");
+        a.connect([{id:r2,pin:1},{id:v,pin:0},{id:g,pin:0}], "GND_TEST");
+        const run = await a.simulate(0.001, 15000);
+        check(run.reason === "complete" && !run.error, JSON.stringify(run));
+        const output = () => a.listComponents().find((e:any) => e.id === r2).ports[0].voltage;
+        const first = output();
+        check(Math.abs(first - 2.5) < 0.02, "divider output " + first);
+        a.updateComponent(r2, {resistance: 3000});
+        const run2 = await a.simulate(0.001, 15000);
+        check(run2.reason === "complete" && !run2.error, JSON.stringify(run2));
+        const second = output();
+        check(Math.abs(second - 3.75) < 0.02, "updated divider output " + second);
+        const count = a.listComponents().length;
+        let rejected = false;
+        try { a.addComponents([{type:"ResistorElm",x:0,y:0,x2:64,y2:0,parameters:{resistance:-1}}]); }
+        catch { rejected = true; }
+        check(rejected && a.listComponents().length === count, "reject invalid batch");
+        const saved = a.getCircuit();
+        await a.loadCircuit(saved);
+        check(a.listComponents().length === count, "XML roundtrip");
+        let stale = false;
+        try { a.updateComponent(r2, {resistance: 1000}); } catch { stale = true; }
+        check(stale, "stale IDs rejected after reload");
+        return {first,second,count};
+    });
+    console.log("Agent bridge smoke PASS", result);
+} finally {
+    await browser?.close();
+    await server.close();
+}

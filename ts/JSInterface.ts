@@ -19,6 +19,7 @@
 
 import { CirSim } from "./CirSim";
 import { measureFrequency } from "./FrequencyMeter";
+import { AgentCircuitAPI } from "./agent/AgentCircuitAPI";
 
 export class JSInterface {
     app: any;
@@ -78,7 +79,9 @@ export class JSInterface {
 
     setupJSInterface(): void {
         const that = this;
+        const agent = new AgentCircuitAPI(this.app);
         (window as any).CircuitJS1 = {
+            agent: agent.publicAPI(),
             setSimRunning:  (run: boolean) => that.setSimRunning(run),
             getTime:        () => that.getTime(),
             getTimeStep:    () => that.getTimeStep(),
