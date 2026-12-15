@@ -15,6 +15,13 @@ type ComponentSpec = {
     parameters?: Record<string, ParameterValue>;
 };
 type Pin = { id: string; pin: number };
+type PortRecord = {
+    pin:number; name?:string; x:number|null; y:number|null; z:number; width:number; voltage:number|null;
+};
+type ComponentRecord = {
+    id:string; type:string; xmlType:string; parameters:Record<string,ParameterValue|null>;
+    ports:PortRecord[]; label:string|null; current:number|null;
+};
 type ParameterPatch={op:"set_parameters";id:string;parameters:Record<string,ParameterValue>};
 type ValidationMode="none"|"compatible"|"strict";
 function requireCondition(ok: unknown, message: string): asserts ok { if (!ok) throw new Error(message); }
@@ -100,7 +107,7 @@ export class AgentCircuitAPI {
             componentCount: this.app.elmList.length,
         };
     }
-    listComponents() {
+    listComponents(): ComponentRecord[] {
         const s = this.status();
         const measured = !s.analysisPending && !s.error && !this.app.sim.needsStamp && (s.time ?? 0) > 0;
         return this.app.elmList.map((e: any) => {
@@ -138,7 +145,7 @@ export class AgentCircuitAPI {
         requireCondition(!this.app.simIsRunning(),"Pause the simulator first or request pause:true");
         const snapshot=this.observeDesign();
         return {revision:snapshot.revision,revisionScope:"current page, exact native XML and live IDs; saved state changes may invalidate token",componentCount:snapshot.ids.length,
-            components:this.listComponents().map(({id,type,xmlType,parameters,ports,label})=>({id,type,xmlType,parameters,ports:ports.map(({voltage,...p}:{voltage:number|null;[k:string]:unknown})=>p),label,batchEditable:batchParameterNames(type)})),
+            components:this.listComponents().map(({id,type,xmlType,parameters,ports,label})=>({id,type,xmlType,parameters,ports:ports.map(({voltage,...p})=>p),label,batchEditable:batchParameterNames(type)})),
             ...(options.includeXml?{xml:snapshot.xml}:{}),state:"paused"};
     }
     patchCircuit(expectedRevision:string,operations:ParameterPatch[]){

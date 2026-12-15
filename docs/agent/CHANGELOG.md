@@ -41,3 +41,5 @@
 - Unified explicit top-level native model-family reference rules and paginated list_models (seven families; nested/parameter coverage still partial).
 - Paused get_design / optimistic revision and direct numeric parameter batch patch with whole-batch validation, live ID retention, native undo/recovery, explicit limited rollback contract.
 - Tests added for family/order/scope, lazy registry, native divider batch and stale revision. Pending CI; software release remains 0.1.9.
+
+- CI [#23](https://github.com/auto-void/circuitjs1/actions/runs/49605506116) stopped at TypeScript TS7031: get_design destructured an implicitly any component list. Declare typed ComponentRecord/PortRecord at the bridge boundary, retaining strict checking and unchanged tool payload. Feature tests had not run in #23; fix requires a new CI pass.
