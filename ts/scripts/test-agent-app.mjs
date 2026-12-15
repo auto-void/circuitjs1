@@ -73,6 +73,28 @@ try{
     await page.waitForFunction(()=>document.querySelector("#agent-status").textContent.includes("已完成"));
     assert.equal(calls,2);
     assert.match(await page.locator("#agent-status").textContent(),/2 轮 · 1 次工具/);
+    // Ctrl+C on selected non-editable response text, including BODY focus,
+    // must use the real browser clipboard rather than the editor clipboard.
+    await page.evaluate(()=>{
+        if(document.activeElement instanceof HTMLElement)document.activeElement.blur();
+        const p=document.querySelector(".agent-markdown p");
+        const range=document.createRange();range.selectNodeContents(p);
+        const selection=window.getSelection();selection.removeAllRanges();selection.addRange(range);
+    });
+    assert.equal(await page.evaluate(()=>window.getSelection().toString()),"Proxy and tool verified");
+    await page.keyboard.press("Control+c");
+    await page.locator("#agent-prompt").focus();
+    await page.locator("#agent-prompt").fill("");
+    await page.keyboard.press("Control+v");
+    assert.equal(await page.locator("#agent-prompt").inputValue(),"Proxy and tool verified","native Ctrl+C copies selected Agent response");
+    await page.locator("#agent-prompt").fill("");
+    await page.evaluate(()=>window.getSelection().removeAllRanges());
+    // Verify the editor's Ctrl+C remains intact outside the Agent panel.
+    const canvasCopy=await page.evaluate(()=>{
+        const e=new KeyboardEvent("keydown",{key:"c",keyCode:67,ctrlKey:true,bubbles:true,cancelable:true});
+        document.body.dispatchEvent(e);return e.defaultPrevented;
+    });
+    assert.equal(canvasCopy,true,"editor copy shortcut still handled without Agent selection");
     await page.screenshot({path:"../ci-results/agent-panel.png"});
     await page.locator("#agent-prompt").fill("cancel test");
     await page.locator("#agent-send").click();

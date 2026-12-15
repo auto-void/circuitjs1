@@ -40,7 +40,7 @@ export function mountAgentPanel(api:API){
     const compact=element("input");compact.type="checkbox";compact.checked=true;
     settings.append(field("请求 Token 用量",usage),field("重复结果去重",compact));
     settings.append(field("模型",model),field("推理强度",effort),field("本次执行轮数",rounds),field("本次工具调用上限",calls),field("单轮超时（分钟）",timeout));
-    const log=element("div",undefined,"agent-log");log.id="agent-log";log.setAttribute("role","log");
+    const log=element("div",undefined,"agent-log");log.id="agent-log";log.setAttribute("role","log");log.tabIndex=0;log.setAttribute("aria-label","Agent 对话记录");
     log.append(element("div","描述电路目标，或要求检查、修改当前电路。Agent 可以直接操作仿真器。","agent-hint"));
     const composer=element("form",undefined,"agent-composer");
     const prompt=element("textarea");prompt.id="agent-prompt";prompt.rows=3;prompt.placeholder="例如：搭建一个 5 V 分压电路，仿真并验证输出。";prompt.setAttribute("aria-label","电路任务");

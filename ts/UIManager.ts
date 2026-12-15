@@ -1667,6 +1667,18 @@ export class UIManager {
     }
 
     private onKeyDown(e: KeyboardEvent): void {
+        // A mouse-selected chat message may leave keyboard focus on BODY, not
+        // inside the Agent panel. Never consume the browser's native copy then.
+        // Canvas copy still works when no Agent text is selected.
+        if ((e.ctrlKey || e.metaKey) && !e.altKey && (e.key.toLowerCase() === "c" || e.keyCode === KEY_C)) {
+            const panel = document.getElementById("circuit-agent-panel");
+            const selection = window.getSelection();
+            if (panel && !panel.hasAttribute("hidden") && selection && !selection.isCollapsed &&
+                selection.rangeCount > 0 &&
+                (panel.contains(selection.anchorNode) || panel.contains(selection.focusNode) ||
+                    selection.getRangeAt(0).intersectsNode(panel)))
+                return;
+        }
         const code = e.keyCode;
 
         // A key pressed right after the property editor pops up may be meant for the circuit

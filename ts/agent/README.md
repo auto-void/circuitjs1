@@ -17,10 +17,12 @@ CI: existing baseline, native bridge, multi-round integration, and a real local 
 
 ## fnOS Alpha
 
-Build with `python3 packaging/fnos/build_fpk.py` from the repository root after building `ts/dist`. CI uploads `CircuitJSAgent_0.1.4_x86.fpk` as `CircuitJSAgent-fnOS-alpha`. Requires fnOS >= 1.1.31 and nodejs_v22. Uses `/app/CircuitJSAgent/`, separate from existing apps; enter CPA settings in the fnOS wizard. Gateway-mode API requires fnOS forwarded user identity. The simulated gateway test does not replace real fnOS installation verification. Save circuit files before restarting. The local Unix socket mode matches the original package (0666); do not treat local clients with socket access as untrusted. No external TCP listener in the FPK.
+Build with `python3 packaging/fnos/build_fpk.py` from the repository root after building `ts/dist`. CI uploads `CircuitJSAgent_0.1.5_x86.fpk` as `CircuitJSAgent-fnOS-alpha`. Requires fnOS >= 1.1.31 and nodejs_v22. Uses `/app/CircuitJSAgent/`, separate from existing apps; enter CPA settings in the fnOS wizard. Gateway-mode API requires fnOS forwarded user identity. The simulated gateway test does not replace real fnOS installation verification. Save circuit files before restarting. The local Unix socket mode matches the original package (0666); do not treat local clients with socket access as untrusted. No external TCP listener in the FPK.
 
 Packaging note: fnOS FPK is a gzip-compressed tar archive containing a second gzip-compressed app.tgz. Alpha 0.1.0 incorrectly used an uncompressed outer tar. The builder now always writes gzip archives and CI checks the exact magic bytes and runs gzip -t before extraction.
 
 Gateway mode uses a process-local CSRF token returned only by the authenticated config endpoint. The panel includes it in each chat request; it is stripped before forwarding to CPA. This accommodates rewritten Host headers and HTTP clients without Fetch Metadata. Explicit cross-site requests, missing/incorrect tokens and unauthenticated API calls are rejected. Refresh the browser after restarting or upgrading the service.
 
 CI publishes a prerelease with the raw FPK after successful tests. Existing releases are not overwritten. Download from GitHub Releases, or use the CI artifact fallback.
+
+Native Ctrl+C / Cmd+C on selected Agent conversation text is reserved for the browser, even when the keyboard event targets BODY; editor copy is unchanged without a selection in the panel.
