@@ -46,7 +46,7 @@ export function mountAgentPanel(api:API){
     panel.append(heading,status,settings,log,composer);document.body.append(toggle,panel);
     let session:Session|undefined,signature="",busy=false,configured=false,checked=false,defaultModel="";
     function show(open:boolean){panel.hidden=!open;toggle.setAttribute("aria-expanded",String(open));if(open){if(!checked)void refresh();prompt.focus();}}
-    toggle.addEventListener("click",()=>show(panel.hidden));close.addEventListener("click",()=>show(false));
+    toggle.addEventListener("click",()=>show(panel.hasAttribute("hidden")));close.addEventListener("click",()=>show(false));
     // Keep editor keyboard shortcuts from consuming keys typed into the sidebar.
     for(const name of ["keydown","keyup","keypress"])panel.addEventListener(name,e=>e.stopPropagation());
     function sync(){
