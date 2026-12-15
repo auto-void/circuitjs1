@@ -39,7 +39,7 @@ try {
                     delta={tool_calls:[call("simulate_transient",{duration:.001,timeoutMs:15000,signals:["V(VOUT)"],measurements:[{signal:"V(VOUT)",metrics:["mean","rms"]}]})]};break;
                 case 4:
                     assert.equal(prev().reason,"complete");assert.ok(Math.abs(prev().measurements[0].values.mean-2.5)<.02);
-                    delta={tool_calls:[call("list_components",{ids:[ids[2]]})]};break;
+                    delta={tool_calls:[call("list_components",{ids:[ids[2]],fields:["ports"]})]};break;
                 case 5:
                     assert.ok(Math.abs(prev()[0].ports[0].voltage-2.5)<0.02);
                     delta={tool_calls:[call("update_component",{id:ids[2],parameters:{resistance:3000}})]};break;

@@ -1,55 +1,53 @@
 import { ElementFactory } from "../ElementFactory";
 import { CirSim } from "../CirSim";
 import { WaveRun, validateMeasurements, type Measurement, type SignalMeta } from "./AgentWaveform";
+import {specs,specFor,structuredRules,parameterValue,pinNames,checkValue,describeExpressionLanguage,validateCircuit,type ParameterValue} from "./AgentComponentKnowledge";
 
 // A deliberately small, data-only bridge. Never expose raw simulator objects to a model.
 // IDs are valid only for the current live instance, not across imports/undo.
-const supported = {
-    ResistorElm: { resistance: "positive" },
-    CapacitorElm: { capacitance: "positive", seriesResistance: "nonnegative" },
-    InductorElm: { inductance: "positive", seriesResistance: "nonnegative" },
-    DCVoltageElm: { maxVoltage: "finite" },
-    GroundElm: {},
-    WireElm: {},
-} as const;
 type ComponentSpec = {
     type: string;
     x: number; y: number; x2: number; y2: number;
-    parameters?: Record<string, number>;
+    parameters?: Record<string, ParameterValue>;
 };
 type Pin = { id: string; pin: number };
-
-function requireCondition(ok: unknown, message: string): asserts ok {
-    if (!ok) throw new Error(message);
-}
-function numberOrNull(value: unknown): number | null {
-    return typeof value === "number" && Number.isFinite(value) ? value : null;
-}
+type ValidationMode="none"|"compatible"|"strict";
+function requireCondition(ok: unknown, message: string): asserts ok { if (!ok) throw new Error(message); }
+function numberOrNull(value: unknown): number | null { return typeof value === "number" && Number.isFinite(value) ? value : null; }
 function coordinate(value: unknown): asserts value is number {
     requireCondition(typeof value === "number" && Number.isSafeInteger(value) && Math.abs(value) <= 1000000, "Invalid coordinate");
 }
-function parameterRules(type: string): Record<string, string> | undefined {
-    return Object.hasOwn(supported, type) ? supported[type as keyof typeof supported] : undefined;
-}
-function validateParameters(type: string, params: Record<string, number>): void {
-    const rules = parameterRules(type);
-    requireCondition(rules, "Unsupported structured component type: " + type);
-    requireCondition(params && typeof params === "object" && !Array.isArray(params), "Invalid parameters");
-    for (const [name, value] of Object.entries(params)) {
-        requireCondition(Object.hasOwn(rules, name), "Unsupported parameter: " + name);
-        requireCondition(typeof value === "number" && Number.isFinite(value), "Invalid parameter: " + name);
-        const rule = rules[name];
-        requireCondition(rule !== "positive" || value > 0, name + " must be positive");
-        requireCondition(rule !== "nonnegative" || value >= 0, name + " must be nonnegative");
+function validateParameters(type:string,params:Record<string,ParameterValue>,existing?:any):void{
+    const spec=specFor(type);
+    requireCondition(spec?.structured,"Unsupported structured component type: "+type+"; use describe_component");
+    requireCondition(params&&typeof params==="object"&&!Array.isArray(params),"Invalid parameters");
+    for(const [name,value] of Object.entries(params)){
+        requireCondition(Object.hasOwn(spec.parameters,name),"Unsupported parameter: "+name+" for "+type);
+        const field=spec.parameters[name];
+        requireCondition(!existing||!field.createOnly,name+" is creation-only; changing it changes the pin layout");
+        const error=checkValue(field.rule,value);
+        requireCondition(!error,name+": "+error);
+    }
+    if(type==="OpAmpElm"){
+        const low=params.minOut??existing?.minOut??-15,high=params.maxOut??existing?.maxOut??15;
+        requireCondition(Number(high)>Number(low),"maxOut must exceed minOut");
     }
 }
-function applyParameters(elm: any, params: Record<string, number>): void {
-    for (const [name, value] of Object.entries(params)) {
-        if (name === "inductance") elm.setInductance(value);
-        else elm[name] = value;
+function applyParameters(elm:any,type:string,params:Record<string,ParameterValue>):void{
+    const spec=specFor(type)!;
+    // Configure pin count before parsing the expression on newly created behavioral sources.
+    if(params.inputCount!==undefined){elm.inputCount=params.inputCount;elm.setupPins();}
+    for(const [name,value] of Object.entries(params)){
+        const field=spec.parameters[name];
+        if(name==="inputCount")continue;
+        if(field.flag!==undefined){elm.flags=value?(elm.flags|field.flag):(elm.flags&~field.flag);continue;}
+        if(name==="inductance")elm.setInductance(value);
+        else if(name==="expression")elm.setExpr(value);
+        else {elm[field.property??name]=value;if(name==="frequency"||name==="phaseShift"||name==="waveform")elm.freqTimeZero=0;}
     }
+    // A voltage source can change its internal resistance / node allocation, and
+    // controlled sources may change their reference nodes. Native restamp follows.
 }
-
 export class AgentCircuitAPI {
     private ids = new WeakMap<object, string>();
     private nextId = 1;
@@ -99,11 +97,12 @@ export class AgentCircuitAPI {
         const measured = !s.analysisPending && !s.error && !this.app.sim.needsStamp && (s.time ?? 0) > 0;
         return this.app.elmList.map((e: any) => {
             const type = e.getClassName();
-            const parameters: Record<string, number | null> = {};
-            for (const k of Object.keys(parameterRules(type) ?? {})) parameters[k] = numberOrNull(e[k]);
+            const parameters: Record<string,ParameterValue|null> = {};
+            for (const [k,field] of Object.entries(specFor(type)?.parameters??{})) parameters[k]=parameterValue(e,k,field);
+            const names=pinNames(type,e.inputCount);
             const ports = Array.from({length: e.getPostCount()}, (_, pin) => {
                 const p = e.getPost(pin);
-                return {pin, x: p?.x ?? null, y: p?.y ?? null, z: p?.z ?? 0,
+                return {pin, ...(names[pin]?{name:names[pin]}:{}), x: p?.x ?? null, y: p?.y ?? null, z: p?.z ?? 0,
                     width: e.getPostWidth(pin), voltage: measured ? numberOrNull(e.getPostVoltage(pin)) : null};
             });
             return {id: this.id(e), type, xmlType: e.getXmlDumpType(), parameters, ports,
@@ -112,8 +111,29 @@ export class AgentCircuitAPI {
         });
     }
     catalog() {
-        return { structured: supported, xmlTypes: Array.from(CirSim.xmlDumpTypeMap, ([xmlType, type]) => ({xmlType, type})),
+        return { structured: structuredRules, reviewedTypes:Object.keys(specs), xmlTypes: Array.from(CirSim.xmlDumpTypeMap, ([xmlType, type]) => ({xmlType, type})),
             lazyTypes: ElementFactory.lazyClassNames() };
+    }
+    describeComponents(types:string[]){
+        requireCondition(Array.isArray(types)&&types.length>=1&&types.length<=16&&types.every(t=>typeof t==="string"),"Expected 1..16 component types or XML tags");
+        return types.map(requested=>{
+            const type=specFor(requested)?requested:CirSim.xmlDumpTypeMap.get(requested)??requested;
+            const s=specFor(type);
+            if(!s)return {requested,type,reviewed:false,registered:ElementFactory.hasClass(type)||Boolean(ElementFactory.getLazyClass(type))||Array.from(CirSim.xmlDumpTypeMap.values()).includes(type),xmlTypes:Array.from(CirSim.xmlDumpTypeMap).filter(([,v])=>v===type).map(([k])=>k),note:"No reviewed semantic schema for this type. Do not invent parameters or pin semantics."};
+            return {requested,type,reviewed:true,xmlType:s.xml,structured:s.structured,parameters:s.parameters,pins:pinNames(type).map((name,index)=>({index,name})),dynamicPins:type==="VCVSElm"||type==="VCCSElm",behavior:s.behavior,additionalXmlAttributes:s.extra??{},commonXmlAttributes:{x:"four integer coordinates x1 y1 x2 y2",f:"native flag bitmask"},source:s.source};
+        });
+    }
+    validateCircuit(text:string,strict=true){requireCondition(typeof strict==="boolean","strict must be boolean");return validateCircuit(text,CirSim.xmlDumpTypeMap,strict);}
+    async addComponentsAsync(specs:ComponentSpec[],signal?:AbortSignal){
+        this.editable();
+        requireCondition(Array.isArray(specs)&&specs.length>0&&specs.length<=256,"Expected 1..256 components");
+        for(const s of specs){requireCondition(s&&typeof s.type==="string","Invalid component");validateParameters(s.type,s.parameters??{});}
+        // Load native lazy classes without changing the live circuit. The runtime's
+        // cancellation signal is checked before committing after the asynchronous load.
+        this.busy=true;
+        try{await ElementFactory.ensureLoaded(specs.map(s=>s.type==="VoltageElm"?"DCVoltageElm":s.type));signal?.throwIfAborted();}
+        finally{this.busy=false;}
+        return this.addComponents(specs);
     }
     private commit(additions: any[]): void {
         this.app.setSimRunning(false);
@@ -135,9 +155,10 @@ export class AgentCircuitAPI {
             validateParameters(s.type, s.parameters ?? {});
         }
         const additions = specs.map(s => {
-            const elm = this.app.constructElement(s.type, s.x, s.y);
+            const elm = this.app.constructElement(s.type==="VoltageElm"?"DCVoltageElm":s.type, s.x, s.y);
             requireCondition(elm, "Could not construct " + s.type);
-            applyParameters(elm, s.parameters ?? {});
+            applyParameters(elm,s.type,s.parameters??{});
+            elm.allocNodes();
             elm.setPosition(s.x, s.y, s.x2, s.y2);
             requireCondition(!elm.creationFailed(), "Component placement failed");
             return elm;
@@ -145,13 +166,14 @@ export class AgentCircuitAPI {
         this.commit(additions);
         return additions.map(e => this.id(e));
     }
-    updateComponent(id: string, parameters: Record<string, number>) {
+    updateComponent(id: string, parameters: Record<string,ParameterValue>) {
         this.editable();
         const e = this.find(id);
-        validateParameters(e.getClassName(), parameters);
+        validateParameters(e.getClassName(),parameters,e);
         this.app.setSimRunning(false);
         this.app.undoManager?.pushUndo();
-        applyParameters(e, parameters);
+        applyParameters(e,e.getClassName(),parameters);
+        e.setPoints();
         this.app.setStopElm(null, null);
         this.app.needAnalyze();
         this.app.undoManager?.pushUndo();
@@ -182,15 +204,18 @@ export class AgentCircuitAPI {
         if (labels.length) this.commit(labels);
         return {name, added: labels.map(e => this.id(e))};
     }
-    async loadCircuit(text: string) {
+    async loadCircuit(text: string,validation:ValidationMode="none") {
         this.editable();
         requireCondition(typeof text === "string" && text.length <= 2_000_000 && /^(\s*\$|\s*<)/.test(text), "Expected CircuitJS text or XML");
+        requireCondition(["none","compatible","strict"].includes(validation),"Unknown validation mode");
+        const preflight=validation==="none"?undefined:this.validateCircuit(text,validation==="strict");
+        if(preflight&&!preflight.valid)throw Error("Circuit preflight rejected (live circuit unchanged): "+JSON.stringify(preflight.issues.filter(i=>i.severity==="error").slice(0,12)));
         this.busy = true;
         this.app.setSimRunning(false);
         const before = this.app.dumpCircuit();
         try {
             await this.app.importCircuitFromText(text, false);
-            return this.status();
+            return {...this.status(),...(preflight?{validation:{fullyCovered:preflight.fullyCovered,checkedElements:preflight.checkedElements,unreviewedElements:preflight.unreviewedElements,issues:preflight.issues.slice(0,12)}}:{})};
         } catch (e) {
             await this.app.importCircuitFromText(before, false);
             throw e;
@@ -344,14 +369,18 @@ export class AgentCircuitAPI {
     }
     publicAPI() {
         return {
-            version: 2,
+            version: 3,
             status: () => this.status(),
             getCircuit: () => this.app.dumpCircuit(),
-            loadCircuit: (text: string) => this.loadCircuit(text),
+            loadCircuit: (text: string,validation?:ValidationMode) => this.loadCircuit(text,validation),
+            describeComponents:(types:string[])=>this.describeComponents(types),
+            describeExpressionLanguage:(expression?:string)=>describeExpressionLanguage(expression),
+            validateCircuit:(text:string,strict?:boolean)=>this.validateCircuit(text,strict),
+            addComponentsAsync:(specs:ComponentSpec[],signal?:AbortSignal)=>this.addComponentsAsync(specs,signal),
             catalog: () => this.catalog(),
             listComponents: () => this.listComponents(),
             addComponents: (specs: ComponentSpec[]) => this.addComponents(specs),
-            updateComponent: (id: string, p: Record<string, number>) => this.updateComponent(id, p),
+            updateComponent: (id: string, p: Record<string,ParameterValue>) => this.updateComponent(id, p),
             connect: (pins: Pin[], name: string) => this.connect(pins, name),
             simulate: (duration: number, timeoutMs?: number) => this.simulate(duration, timeoutMs),
             pause: () => this.app.setSimRunning(false),

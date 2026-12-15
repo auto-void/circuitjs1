@@ -83,7 +83,45 @@ try {
         check(ac.targetReached,JSON.stringify(ac));
         const acMetrics=ac.measurements[0].values;
         check(Math.abs(acMetrics.rms-Math.SQRT1_2)<.025&&Math.abs(acMetrics.frequency-1000)<15&&Math.abs(acMetrics.peakToPeak-2)<.05&&Math.abs(acMetrics.dutyCycle-.5)<.025,JSON.stringify(acMetrics));
-        return {first,second,count,dc:run3.measurements[0].values,ac:acMetrics};
+        // Knowledge is source-reviewed, not guessed; validation must not mutate the circuit.
+        const descriptions=a.describeComponents(["ComparatorElm","as2","ln","VCVS"]);
+        check(descriptions[0].pins[2].name.includes("open collector")&&descriptions[1].pins[3].name==="control"&&descriptions[2].parameters.label.xml==="te","verified knowledge");
+        check(a.describeExpressionLanguage("select(a-b,0,5)").validation.syntaxValid,"valid native expression");
+        check(!a.describeExpressionLanguage("integ(a)").validation.syntaxValid,"unsupported expression");
+        const oldCircuit=a.getCircuit();
+        const invalid='<cir ts="1e-6"><c x="0 0 64 0" cap="1e-6"/><ln x="64 0 112 0" name="OUT"/><r x="0 0 0 64" r="1oops"/></cir>';
+        const pre=a.validateCircuit(invalid);
+        check(!pre.valid&&pre.issues.filter(x=>x.severity==="error").length===3,"schema rejects silent defaults");
+        let invalidRejected=false;try{await a.loadCircuit(invalid,"compatible");}catch{invalidRejected=true;}
+        check(invalidRejected&&a.getCircuit()===oldCircuit,"invalid import leaves circuit unchanged");
+        const strictUnknown=a.validateCircuit('<cir><ADC x="0 0 64 0"/></cir>');
+        check(!strictUnknown.valid&&strictUnknown.unreviewedElements===1,"strict unreviewed rejection");
+        check(a.validateCircuit('<cir><ADC x="0 0 64 0"/></cir>',false).valid,"compatible unreviewed warning");
+        await a.loadCircuit('<cir ts="5e-6"/>',"strict");
+        const [source,sw,op,cmp,behavior,label]=await a.addComponentsAsync([
+            {type:"RailElm",x:64,y:64,x2:112,y2:64,parameters:{waveform:1,frequency:1000,maxVoltage:1,bias:2}},
+            {type:"AnalogSwitch2Elm",x:192,y:64,x2:288,y2:64,parameters:{onResistance:.05,offResistance:1e8,threshold:2.5,inverted:false,pulldown:false}},
+            {type:"OpAmpElm",x:384,y:64,x2:480,y2:64,parameters:{maxOut:5,minOut:0,gain:100000}},
+            {type:"ComparatorElm",x:560,y:64,x2:656,y2:64},
+            {type:"VCVSElm",x:64,y:224,x2:160,y2:224,parameters:{inputCount:1,expression:"2*a"}},
+            {type:"LabeledNodeElm",x:240,y:224,x2:288,y2:224,parameters:{label:"TEST_NODE"}}
+        ]);
+        const byId=id=>a.listComponents().find(x=>x.id===id);
+        check(byId(source).parameters.frequency===1000&&byId(sw).parameters.onResistance===.05&&byId(sw).ports.length===4,"structured source and switch");
+        check(byId(op).parameters.maxOut===5&&byId(cmp).ports[2].name.includes("open collector"),"structured amp and comparator");
+        check(byId(behavior).parameters.expression==="2*a"&&byId(behavior).ports.length===3&&byId(label).label==="TEST_NODE","structured expression and label");
+        a.updateComponent(behavior,{expression:"3*a"});
+        a.updateComponent(sw,{inverted:true});
+        check(byId(behavior).parameters.expression==="3*a"&&byId(sw).parameters.inverted===true,"live update");
+        let badExpression=false;try{a.updateComponent(behavior,{expression:"integ(a)"});}catch{badExpression=true;}
+        check(badExpression&&byId(behavior).parameters.expression==="3*a","invalid expression rejected before edit");
+        const roundtrip=a.getCircuit();
+        const validated=a.validateCircuit(roundtrip,false);
+        check(validated.valid,JSON.stringify(validated.issues));
+        await a.loadCircuit(roundtrip,"compatible");
+        const restored=a.listComponents();
+        check(restored.find(x=>x.type==="VCVSElm").parameters.expression==="3*a"&&restored.find(x=>x.type==="AnalogSwitch2Elm").parameters.inverted===true,"native XML roundtrip retains complex parameters");
+        return {first,second,count,dc:run3.measurements[0].values,ac:acMetrics,knowledge:"PASS",validation:"PASS",complexEdit:"PASS"};
     })()`);
     console.log("Agent bridge smoke PASS", result);
 } finally {
