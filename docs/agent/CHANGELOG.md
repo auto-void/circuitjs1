@@ -73,3 +73,10 @@
 - Unified mixed revision-checked patch (reviewed add/remove/replace, literal move, named-net connect, existing parameter/ref edits), detached preflight and in-place native commit, limited XML rollback semantics. Native async class preparation and cancellation boundary.
 - Read-only scalar static connectivity/ideal DC source diagnostics before simulation, advisory dangling/reference checks and explicit coverage.
 - Added pure analysis tests plus real mixed native circuit and nonmutating failure tests. Pending CI, no new release.
+
+
+- CI [#28](https://github.com/auto-void/circuitjs1/actions/runs/49615157979) at 9d4e6ac: 261 unit passed (2 skipped), 11 native smoke, mixedPatch/staticAnalysis PASS, all integration/FPK passed.
+
+## Unreleased slice 5
+
+Engineering foundation slice 5 — acceptance candidate, pending CI. Shared source-reviewed schema adds CurrentElm (cu A, mv compliance V; 0 unlimited), InverterElm (sl native V/ns), LogicOutputElm (th, optional pulldown) and six gate families And/Nand/Or/Nor/Xor/Xnor (in 1..8 creation-only, hi V, pd s, Schmitt flag). Dynamic gate pin allocation uses native allocNodes/setupVolts rather than ChipElm.setupPins. Creation uses 5 V/plain inputs unless specified. Current compliance and gate timing/high-voltage are excluded from direct batch numeric writes pending state adapters. Gate multipin current/power not reviewed; static coverage is external scalar connectivity, not full ERC. Added real digital truth values for two input combinations, three-input gate, current-source solve, cancellation and native editor Ctrl+A/C/V/Z/Y identity regression. Complex transistor/model families, sequential chips, ADC/DAC, nested/bus and full solver checkpoint remain deferred. Version remains 0.1.9 until candidate CI passes and separate release commit is made.

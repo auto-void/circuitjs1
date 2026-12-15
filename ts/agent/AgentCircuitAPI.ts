@@ -10,7 +10,7 @@ import { Scope } from "../Scope";
 import {makeRunProfile,summarizeProfile,type RunMode} from "./AgentRunProfile";
 import { CirSim } from "../CirSim";
 import { WaveRun, validateMeasurements, type Measurement, type SignalMeta } from "./AgentWaveform";
-import {specs,specFor,structuredRules,parameterValue,pinNames,checkValue,describeExpressionLanguage,validateCircuit,batchParameterNames,type ParameterValue} from "./AgentComponentKnowledge";
+import {specs,specFor,structuredRules,parameterValue,pinNames,checkValue,describeExpressionLanguage,validateCircuit,batchParameterNames,isReviewedGate,type ParameterValue} from "./AgentComponentKnowledge";
 
 // A deliberately small, data-only bridge. Never expose raw simulator objects to a model.
 // IDs are valid only for the current live instance, not across imports/undo.
@@ -78,7 +78,11 @@ function validateParameters(type:string,params:Record<string,ParameterValue>,exi
 function applyParameters(elm:any,type:string,params:Record<string,ParameterValue>):void{
     const spec=specFor(type)!;
     // Configure pin count before parsing the expression on newly created behavioral sources.
-    if(params.inputCount!==undefined){elm.inputCount=params.inputCount;elm.setupPins();}
+    if(params.inputCount!==undefined){
+        elm.inputCount=params.inputCount;
+        if(isReviewedGate(type)){elm.allocNodes();elm.setupVolts();}
+        else elm.setupPins();
+    }
     for(const [name,value] of Object.entries(params)){
         const field=spec.parameters[name];
         if(name==="inputCount")continue;
@@ -389,7 +393,7 @@ export class AgentCircuitAPI {
             if(tag==="g"&&e.isGroundElm())kind="ground";
             else if(tag==="ln"&&e.isLabeledNodeElm())kind="label";
             else if(tag==="w"&&e.isWireElm()&&!e.isRoutedWireElm())kind="wire";
-            else if(["r","c","l","v","R","d","z","LED","as","as2","a","Comparator","VCVS","VCCS","x"].includes(tag)&&!e.isRemovableWire())kind="device";
+            else if((["r","c","l","v","R","d","z","LED","as","as2","a","Comparator","VCVS","VCCS","x","i","I","M"].includes(tag)||isReviewedGate(type))&&!e.isRemovableWire())kind="device";
             const ports=Array.from({length:n},(_,pin)=>{
                 const p=e.getPost(pin);return {pin,x:p?.x??NaN,y:p?.y??NaN,z:p?.z??0,width:e.getPostWidth(pin)};
             });
@@ -582,7 +586,7 @@ export class AgentCircuitAPI {
             const type=specFor(requested)?requested:CirSim.xmlDumpTypeMap.get(requested)??requested;
             const s=specFor(type);
             if(!s)return {requested,type,reviewed:false,registered:ElementFactory.hasClass(type)||Boolean(ElementFactory.getLazyClass(type))||Array.from(CirSim.xmlDumpTypeMap.values()).includes(type),xmlTypes:Array.from(CirSim.xmlDumpTypeMap).filter(([,v])=>v===type).map(([k])=>k),modelReferences:referencesFor(CirSim.xmlDumpTypeMap.has(requested)?requested:Array.from(CirSim.xmlDumpTypeMap).find(([,v])=>v===type)?.[0]??requested),note:"No reviewed semantic schema for this type. Do not invent parameters or pin semantics."};
-            return {requested,type,reviewed:true,xmlType:s.xml,structured:s.structured,parameters:s.parameters,batchEditable:batchParameterNames(type),modelReferences:referencesFor(s.xml),pins:pinNames(type).map((name,index)=>({index,name})),dynamicPins:type==="VCVSElm"||type==="VCCSElm",behavior:s.behavior,additionalXmlAttributes:s.extra??{},commonXmlAttributes:{x:"four integer coordinates x1 y1 x2 y2",f:"native flag bitmask"},source:s.source};
+            return {requested,type,reviewed:true,xmlType:s.xml,structured:s.structured,parameters:s.parameters,batchEditable:batchParameterNames(type),modelReferences:referencesFor(s.xml),pins:pinNames(type).map((name,index)=>({index,name})),dynamicPins:type==="VCVSElm"||type==="VCCSElm"||isReviewedGate(type),behavior:s.behavior,additionalXmlAttributes:s.extra??{},commonXmlAttributes:{x:"four integer coordinates x1 y1 x2 y2",f:"native flag bitmask"},source:s.source};
         });
     }
     validateCircuit(text:string,strict=true){requireCondition(typeof strict==="boolean","strict must be boolean");return validateCircuit(text,CirSim.xmlDumpTypeMap,strict);}
@@ -623,7 +627,8 @@ export class AgentCircuitAPI {
                 const elm=this.app.constructElement(s.type==="VoltageElm"?"DCVoltageElm":s.type,s.x,s.y);
                 requireCondition(elm,"Could not construct "+s.type);
                 additions.push(elm);
-                applyParameters(elm,s.type,s.parameters??{});
+                const parameters=isReviewedGate(s.type)?{highVoltage:5,schmitt:false,...s.parameters}:s.parameters??{};
+                applyParameters(elm,s.type,parameters);
                 elm.allocNodes();elm.setPosition(s.x,s.y,s.x2,s.y2);
                 requireCondition(!elm.creationFailed(),"Component placement failed");
             }
@@ -739,7 +744,7 @@ export class AgentCircuitAPI {
         requireCondition(!pinRef||m[1]==="I","Only I accepts a pin-qualified element ID");
         const e=this.find(pinRef?pinRef[1]:token),type=e.getClassName(),n=e.getPostCount();
         const isSwitch=type==="AnalogSwitchElm"||type==="AnalogSwitch2Elm";
-        const reviewedPinTypes=["ResistorElm","CapacitorElm","InductorElm","VoltageElm","DCVoltageElm","ACVoltageElm","RailElm","DiodeElm","AnalogSwitchElm","AnalogSwitch2Elm","OpAmpElm","ComparatorElm","VCVSElm","VCCSElm"];
+        const reviewedPinTypes=["ResistorElm","CapacitorElm","InductorElm","VoltageElm","DCVoltageElm","ACVoltageElm","RailElm","DiodeElm","AnalogSwitchElm","AnalogSwitch2Elm","OpAmpElm","ComparatorElm","VCVSElm","VCCSElm","CurrentElm"];
         const scalar=Array.from({length:n},(_,i)=>e.getPostWidth(i)===1).every(Boolean);
         const pinCurrent=(pin:number)=>{
             const vol=(i:number)=>voltage({elm:e,pin:i});
@@ -938,7 +943,7 @@ export class AgentCircuitAPI {
     }
     publicAPI() {
         return {
-            version: 9,
+            version: 10,
             analyzeCircuit:()=>this.analyzeCircuit(),
             patchCircuitAsync:(expectedRevision:string,operations:PatchOperation[],signal?:AbortSignal)=>this.patchCircuitAsync(expectedRevision,operations,signal),
             buildCircuit:(request:BuildRequest,signal?:AbortSignal)=>this.buildCircuit(request,signal),

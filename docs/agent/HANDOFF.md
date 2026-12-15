@@ -9,9 +9,9 @@
 - 0.1.8 SPST/SPDT convergence 修复；0.1.9 cooperative fast、可见性/调度诊断、partial continuation metadata、旧上下文归档及 diode refs。
 - 用户真实 0.1.9 前台为主 Buck：7/7 run complete、1,740,001 accepted steps、28.086 s 求解墙钟、35 模型轮/34 调用、总 730.569 s、706908/31386 input/output tokens。原始会话导出由用户保留，脱敏摘要见 BENCHMARKS。0.1.8 后台结果不同，不可直接归因版本。
 
-## 下一步：v0.2.x 工程基础（切片 1–3 通过，切片 4 待 CI）
+## 下一步：v0.2.x 工程基础（切片 1–4 通过，切片 5 验收候选待 CI）
 
-首个切片：AgentModelKnowledge.ts 七类模型注册描述及共享引用校验、list_models、get_design 与 revision-checked patch_circuit 的直接数值参数批量操作；新增跨模型族及批量编辑回归，[CI #24](https://github.com/auto-void/circuitjs1/actions/runs/49606227926) 已通过（621a2cf，251 unit passed/2 skipped，11 native smoke passed，modelFamilies/parameterPatch PASS）。切片 2 提交顶层 XML 持久 uid/ref、set_ref、基于原生节点的 query_topology、revision-guarded append 已通过 [CI #26](https://github.com/auto-void/circuitjs1/actions/runs/49609046633)（a945e7a，253 unit passed/2 skipped、11 native smoke、identity/nativeTopology/revisionAppend PASS）。切片 3 增加空白电路 net-centric build、revision connect、显式标量标签删除、页内快照/restore 与 native design diff 已通过 [CI #27](https://github.com/auto-void/circuitjs1/actions/runs/49612591912)（962c49b，258 unit passed/2 skipped，11 smoke，structuredBuild/designSnapshot/designDiff/labelEdit PASS）。切片 4 混合 revision patch 与 analyze_circuit 静态标量诊断提交待 CI；不改 v0.1.9 release。下一切片重点补 UI undo/copy、复杂元件/模型覆盖、结构事务边界与工程基础阶段验收，再推进实验平台。优先处理共享基础，避免零散地添加 Buck 专用功能。按照 ROADMAP P0-03/04/05/06/10、P1-11/14/18，先设计并审查原生数据映射、revision、身份持久化方案，再实现通用 registry/IR、build/patch、拓扑与模型校验、design snapshot/diff。完成一个一致的最小 vertical slice 后扩展元件/模型族。不要强制逐小版本人工实测；使用 CI 和多领域夹具批量验收。
+首个切片：AgentModelKnowledge.ts 七类模型注册描述及共享引用校验、list_models、get_design 与 revision-checked patch_circuit 的直接数值参数批量操作；新增跨模型族及批量编辑回归，[CI #24](https://github.com/auto-void/circuitjs1/actions/runs/49606227926) 已通过（621a2cf，251 unit passed/2 skipped，11 native smoke passed，modelFamilies/parameterPatch PASS）。切片 2 提交顶层 XML 持久 uid/ref、set_ref、基于原生节点的 query_topology、revision-guarded append 已通过 [CI #26](https://github.com/auto-void/circuitjs1/actions/runs/49609046633)（a945e7a，253 unit passed/2 skipped、11 native smoke、identity/nativeTopology/revisionAppend PASS）。切片 3 增加空白电路 net-centric build、revision connect、显式标量标签删除、页内快照/restore 与 native design diff 已通过 [CI #27](https://github.com/auto-void/circuitjs1/actions/runs/49612591912)（962c49b，258 unit passed/2 skipped，11 smoke，structuredBuild/designSnapshot/designDiff/labelEdit PASS）。切片 4 混合 revision patch 与静态诊断通过 [CI #28](https://github.com/auto-void/circuitjs1/actions/runs/49615157979)（9d4e6ac，261 unit passed/2 skipped，11 smoke，mixedPatch/staticAnalysis PASS）。切片 5 扩展共享 schema 和数字/电流源、真实 UI copy/undo/redo 与取消回归，提交待 CI。不改 v0.1.9 release。通过后核查 v0.2.0 基础能力及边界，再独立更新版本与发行；保留复杂模型、总线、事务与工程持久化债务，进入实验平台。优先处理共享基础，避免零散地添加 Buck 专用功能。按照 ROADMAP P0-03/04/05/06/10、P1-11/14/18，先设计并审查原生数据映射、revision、身份持久化方案，再实现通用 registry/IR、build/patch、拓扑与模型校验、design snapshot/diff。完成一个一致的最小 vertical slice 后扩展元件/模型族。不要强制逐小版本人工实测；使用 CI 和多领域夹具批量验收。
 
 具体入口：
 1. AgentComponentKnowledge.ts 与 ModelRegistry.ts、原生 loader/serializers：把分散规则变为通用能力 schema，研究每类 model family 的定义及作用域。
@@ -26,8 +26,8 @@
 |---|---|
 | 模型校验特例 | 统一七类 top-level 显式引用校验通过 CI #24；嵌套、模型参数、pin layout 适用性、未加载 registry 仍需补。 |
 | 历史压缩语义 | 最新同类工具结果可能仅查询子集，不能等价替代完整旧结果；可逆索引保留，未来按数据覆盖与任务依赖归档。 |
-| 稳定 ID/版本 | WeakMap id 完整导入即失效；已有页内 revision（CI #24）及顶层 XML 持久 uid/ref（CI #26）；旧 live ID 仍失效，嵌套身份、完整 UI copy/undo 测试和工程 revision 尚缺。 |
-| 事务和状态 | 切片 3 build/label edit 与 XML restore 通过 CI #27；切片 4 混合 reviewed scalar 结构事务待 CI，限制 scopes/sliders/hints/routed wires、literal move；异常 rollback 重载 XML。XML 不是 solver state，页内 snapshot 不跨刷新，取消不回滚已执行操作。 |
+| 稳定 ID/版本 | WeakMap id 完整导入即失效；已有页内 revision（CI #24）及顶层 XML 持久 uid/ref（CI #26）；旧 live ID 仍失效，嵌套身份和工程 revision 尚缺；切片 5 UI copy/undo/redo 回归待 CI。 |
+| 事务和状态 | 切片 3 build/label edit 与 XML restore 通过 CI #27；切片 4 混合 reviewed scalar 结构事务通过 CI #28，限制 scopes/sliders/hints/routed wires、literal move；异常 rollback 重载 XML。XML 不是 solver state，页内 snapshot 不跨刷新，取消不回滚已执行操作。 |
 | 波形存储 | 最近 3 run、当前页、32 MiB/run；无持久化与自动跨 run 拼接。 |
 | 快速调度 | MessageChannel 不保证后台冻结可运行，需同电路同版本前后台对照；单非线性步可能超过批次预算。 |
 | SPDT | 修复两类开关；SPST 动态电流/power 回归通过，更全面 SPDT 切换及下拉测试待补。 |

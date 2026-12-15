@@ -1,6 +1,6 @@
 # 开发路线图与验收清单
 
-原始需求：《CircuitJS Agent 工具与执行环境技术复盘》[历史原文](reference/technical-review-original.md) 第十九节。保留原始 30 项及顺序，下面的阶段、依赖和验收要求是后续开发安排，不是原文已经实现的功能。当前基线 v0.1.9（047cb1f，CI #21）；发布基线完成 3 项、部分 6 项、未完成 21 项（按条目计，不代表工作量百分比）；开发切片 1–3 已通过 CI #24/#26/#27，切片 4 待 CI，暂不计为发布完成。任何状态提升必须附代码/测试/证据。详细历史见 CHANGELOG。
+原始需求：《CircuitJS Agent 工具与执行环境技术复盘》[历史原文](reference/technical-review-original.md) 第十九节。保留原始 30 项及顺序，下面的阶段、依赖和验收要求是后续开发安排，不是原文已经实现的功能。当前基线 v0.1.9（047cb1f，CI #21）；发布基线完成 3 项、部分 6 项、未完成 21 项（按条目计，不代表工作量百分比）；开发切片 1–3 已通过 CI #24/#26/#27，切片 4 已通过 CI #28，切片 5 待 CI，暂不计为发布完成。任何状态提升必须附代码/测试/证据。详细历史见 CHANGELOG。
 
 ## 阶段计划
 
@@ -14,7 +14,7 @@
 | P0-01 | simulate_transient | 完成（当前基础范围） | 0.1.6/0.1.8/0.1.9 | 原生 accepted-step 采集；同一电路 fixed-step 普通/快速模式数值一致；超时/容量/取消返回原因；无额外测量元件。扩展指标见 P1/P2。 | 实验引擎基础 |
 | P0-02 | measure、get_waveform | 完成（基础） | 0.1.6 | 无重新仿真查询原始窗口，返回采样数/单位/有效性；minmax 保存桶极值，超范围显式拒绝；长期存储另见 P2。 | P0-01 |
 | P0-03 | describe_component | 部分 | 0.2 工程基础 | 统一 schema、参数/引脚/单位/几何/模型引用、native 源证据；未覆盖类型明确标记；典型模拟、数字、混合信号及动态 pin 测试。已有 17 类审查与 preview；七类声明式模型引用与 list_models 已通过 CI #24。 | 原生 registry |
-| P0-04 | patch_circuit | 部分（开发中） | 0.2 | 原子化 add/remove/replace/move/rotate/connect/disconnect/rename/set 与仿真设置；revision 冲突拒绝，失败无部分变更，未涉及 uid 保留、undo 和 statePolicy 可验证。首切片通过 CI #24；第二切片 UID/ref、set_ref 与 revision-guarded append 已通过 CI #26；第三切片 connect/disconnect_labels 通过 CI #27；第四切片混合 add/remove/replace/move/connect 提交待 CI，限 reviewed scalar 无 scopes/sliders/hints/routed wires；旋转/复杂拓扑与完整动态回滚仍缺。 | P0-03,06 |
+| P0-04 | patch_circuit | 部分（开发中） | 0.2 | 原子化 add/remove/replace/move/rotate/connect/disconnect/rename/set 与仿真设置；revision 冲突拒绝，失败无部分变更，未涉及 uid 保留、undo 和 statePolicy 可验证。首切片通过 CI #24；第二切片 UID/ref、set_ref 与 revision-guarded append 已通过 CI #26；第三切片 connect/disconnect_labels 通过 CI #27；第四切片混合 add/remove/replace/move/connect 已通过 CI #28，限 reviewed scalar 无 scopes/sliders/hints/routed wires；旋转/复杂拓扑与完整动态回滚仍缺。 | P0-03,06 |
 | P0-05 | validate_circuit | 部分 | 0.2 | 统一语法、参数、模型引用、表达式、拓扑及 solver compatibility；非修改校验、位置明确、错误与告警分级、无 silent defaults；保留兼容 XML。现有 XML schema；七类声明式顶层模型引用已通过 CI #24；身份元数据校验已通过 CI #26；嵌套/定义参数/完整电气校验仍缺。 | P0-03,06,P1-14 |
 | P0-06 | 持久化 ref 和 uid | 部分（顶层已通过 CI #26） | 0.2 | 跨 patch、序列化与设计快照身份可追溯；复制/替换无冲突；ref 与 uid 区分，导入旧 XML 明确迁移策略。第二切片顶层 XML 元数据与 live ID 分离，跨保存/加载及重复修复通过 CI #26；嵌套与完整 UI 复制/撤销测试仍缺。 | Circuit IR |
 | P0-07 | read_signals | 完成（审查范围内） | 0.1.6–0.1.8 | 紧凑查询 V/I/P；标明方向、单位、无效值；非审查语义拒绝，不能假定全器件覆盖。 | P0-03 |
@@ -24,7 +24,7 @@
 | P1-11 | build_circuit | 部分（CI #27） | 0.2 | 元件+网络+layout 的 IR 编译，不要求模型算全部坐标；参数/pin/model 验证、导入后核对、未知 schema passthrough；结构化 add/connect 为基础。切片 3 支持空白电路、已审查标量元件及命名网络编译，简单布局；复杂模型/总线/任意原生 passthrough 待补。 | P0-03,05,06 |
 | P1-12 | execute_experiment | 未完成 | 0.3 | 统一编译设计/激励/采样/测试/断言计划，结构化返回证据与失败、恢复策略，不以任意代码 eval 代替声明。 | P0-08,09,10 |
 | P1-13 | parameter_sweep | 未完成 | 0.3 | 多参数扫描独立工况与可复现 reset/restore，资源预算、失败点、结果索引；不永久污染设计。 | P1-12 |
-| P1-14 | analyze_circuit | 部分（切片 4 待 CI） | 0.2 | 真实连通性、浮空/悬空、短路/冲突、地与参考、器件约束；区分允许的高阻与错误，不以坐标交叉猜网络；诊断定位元件。query_topology 原生标量节点关系查询与过期保护通过 CI #26；切片 4 无求解静态标量连通、理想 DC 冲突、悬空候选待 CI；完整 ERC、总线、复杂内部网络及浮空路径仍缺。 | P0-03,06 |
+| P1-14 | analyze_circuit | 部分（CI #28） | 0.2 | 真实连通性、浮空/悬空、短路/冲突、地与参考、器件约束；区分允许的高阻与错误，不以坐标交叉猜网络；诊断定位元件。query_topology 原生标量节点关系查询与过期保护通过 CI #26；切片 4 无求解静态标量连通、理想 DC 冲突、悬空候选通过 CI #28；完整 ERC、总线、复杂内部网络及浮空路径仍缺。 | P0-03,06 |
 | P1-15 | diagnose_simulation | 未完成 | 0.3 | 区分解析、矩阵、非线性收敛、采集、超时、浏览器调度；返回证据、可能原因和可验证修复建议；当前仅 error/status/profile。 | P1-14,P0-01 |
 | P1-16 | check_convergence | 未完成 | 0.3 | 受控步长与容差比较，重复实验，报告误差/失败，不将 solver 无报错等同于数值收敛验证。 | P1-12,13 |
 | P1-17 | render_circuit、render_waveform | 未完成 | 0.4 | Agent 可调用的可视证据，原生渲染和波形时间轴、信号/单位/窗口、布局问题标识。UI 已有渲染不算工具完成。 | P0-02,P1-14 |
@@ -56,3 +56,7 @@
 ## 更新规范
 
 每个条目完成时更新状态、提交/测试链接、限制与剩余验收项。新的横切需求可追加，不删改历史 30 项。历史原文不做追溯性改写；实际源码与 CI 优先于设计提案。
+
+## v0.2.0 验收候选
+
+CI #28 已确认前四切片基础。切片 5 扩展电流源、反相器、逻辑输出及六类门电路，新增原生数字真值、三输入门、电流源、取消和编辑器复制/撤销/重做验证，待 CI。阶段发行不等于 30 项完整愿景完成；复杂模型、总线/嵌套身份、任意事务、完整 ERC、solver checkpoint、工程对象持久化仍需推进。

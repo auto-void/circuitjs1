@@ -6,7 +6,7 @@ import { ModelReferenceValidator,lookupGlobalModel,referencesFor,type GlobalMode
 // No guessing about unreviewed element classes. Structured editing is a separate,
 // explicit allowlist; knowing an XML attribute does not imply it is safe to edit.
 export type ParameterValue=number|string|boolean;
-type Rule="finite"|"positive"|"nonnegative"|"integer"|"waveform"|"fraction"|"inputs"|"label"|"expression"|"boolean"|"string";
+type Rule="finite"|"positive"|"nonnegative"|"integer"|"waveform"|"fraction"|"inputs"|"gateInputs"|"label"|"expression"|"boolean"|"string";
 type Field={xml:string;rule:Rule;unit?:string;property?:string;flag?:number;createOnly?:boolean;note?:string};
 type Spec={xml:string;pins:string[];parameters:Record<string,Field>;extra?:Record<string,Rule>;behavior:string;structured:boolean;source:string};
 const f=(xml:string,rule:Rule,unit?:string,property?:string,note?:string):Field=>({xml,rule,unit,property,note});
@@ -14,8 +14,24 @@ const passivePins=["terminal 0","terminal 1"];
 const voltageFields={maxVoltage:f("maxv","finite","V",undefined,"Peak amplitude (DC: value before bias)"),frequency:f("fr","positive","Hz"),bias:f("bias","finite","V"),phaseShift:f("phaseShift","finite","rad"),dutyCycle:f("dutyCycle","fraction","fraction"),riseTime:f("riseTime","nonnegative","s"),internalResistance:f("ir","nonnegative","ohm"),waveform:f("wf","waveform",undefined,undefined,"0 DC, 1 sine, 2 square, 3 triangle, 4 sawtooth, 5 pulse, 6 noise")};
 const switchFields={onResistance:f("ron","positive","ohm","r_on"),offResistance:f("roff","positive","ohm","r_off"),threshold:f("th","finite","V"),inverted:{xml:"f",rule:"boolean",flag:1,note:"Flag bit 1; reverses control polarity"} as Field,pulldown:{xml:"f",rule:"boolean",flag:2,note:"Flag bit 2; native pulldown behavior instead of finite off resistance"} as Field};
 const expressionFields={inputCount:{...f("ic","inputs",undefined,undefined,"0..8 input pins; creation only, changing count changes geometry"),createOnly:true},expression:f("ex","expression",undefined,"exprString","Native expression parser; use describe_expression_language")};
+const gateTypes=["AndGateElm","NandGateElm","OrGateElm","NorGateElm","XorGateElm","XnorGateElm"];
+export const isReviewedGate=(type:string)=>gateTypes.includes(type);
+const gateFields:Record<string,Field>={
+    inputCount:{...f("in","gateInputs",undefined,undefined,"1..8; creation only"),createOnly:true},
+    highVoltage:f("hi","positive","V"),propagationDelay:f("pd","nonnegative","s"),
+    schmitt:{xml:"f",rule:"boolean",flag:2,note:"Native Schmitt input thresholds"}
+};
+const gateSpecs:Record<string,Spec>=Object.fromEntries(gateTypes.map(type=>[type,{
+    xml:type.replace("GateElm",""),pins:[],parameters:gateFields,extra:{o:"finite"},
+    behavior:"Inputs 0..inputCount-1, output pin inputCount. Native ground-referenced output, high voltage in V, propagation delay in seconds; zero delay is native instant mode. XOR is parity. Read native pin geometry. Imported flags may invert inputs.",
+    structured:true,source:"GateElm.ts"
+}]));
 const chipExtras:Record<string,Rule>={bi:"integer",hv:"finite",bo:"integer",pl:"string"};
 export const specs:Record<string,Spec>={
+    ...gateSpecs,
+    CurrentElm:{xml:"i",pins:passivePins,parameters:{currentValue:f("cu","finite","A"),maxVoltage:f("mv","nonnegative","V",undefined,"0 unlimited; positive enables native smooth compliance")},behavior:"Current direction pin 0 to pin 1. Source may be broken if no current path. Compliance uses nonlinear solver.",structured:true,source:"CurrentElm.ts"},
+    InverterElm:{xml:"I",pins:["input","output"],parameters:{highVoltage:f("hi","positive","V"),slewRate:f("sl","positive","V/ns",undefined,"Native V/ns, not V/s")},behavior:"Input above half highVoltage yields low output; otherwise high. Ground-referenced output.",structured:true,source:"InverterElm.ts"},
+    LogicOutputElm:{xml:"M",pins:["input"],parameters:{threshold:f("th","finite","V"),pulldown:{xml:"f",rule:"boolean",flag:4}},behavior:"Logic indicator, not a voltage driver. Optional native pulldown. Threshold selects binary displayed state.",structured:true,source:"LogicOutputElm.ts"},
     ResistorElm:{xml:"r",pins:passivePins,parameters:{resistance:f("r","positive","ohm")},behavior:"Current positive from pin 0 to 1.",structured:true,source:"ResistorElm.ts"},
     CapacitorElm:{xml:"c",pins:passivePins,parameters:{capacitance:f("c","positive","F"),seriesResistance:f("sr","nonnegative","ohm"),initialVoltage:f("iv","finite","V")},extra:{vd:"finite"},behavior:"iv is reset voltage, vd is saved dynamic voltage; f bit 2 selects backward Euler. Changing iv does not reset present state.",structured:true,source:"CapacitorElm.ts"},
     InductorElm:{xml:"l",pins:passivePins,parameters:{inductance:f("l","positive","H"),seriesResistance:f("sr","nonnegative","ohm"),initialCurrent:f("ic","finite","A")},extra:{i:"finite",isat:"nonnegative"},behavior:"ic is reset current, i is saved state; isat is saturation current (0 disables). Changing ic does not reset present state.",structured:true,source:"InductorElm.ts"},
@@ -43,6 +59,11 @@ export function pinNames(type:string,inputCount?:number):string[]{
         if(!Number.isInteger(n)||n<0||n>8)return [];
         return [...Array.from({length:n},(_,i)=>String.fromCharCode(97+i)),...(type==="VCVSElm"?["V+","V-"]:["current output 0","current output 1"])];
     }
+    if(isReviewedGate(type)){
+        const n=inputCount??2;
+        if(!Number.isInteger(n)||n<1||n>8)return [];
+        return [...Array.from({length:n},(_,i)=>"input "+i),"output"];
+    }
     return specFor(type)?.pins??[];
 }
 // Shared parameter mutation classification: only direct, non-geometric numeric
@@ -53,6 +74,8 @@ export function batchParameterNames(type:string):string[]{
     const spec=specFor(type);
     if(!spec?.structured)return [];
     const special=new Set(["inputCount","inductance","expression","frequency","phaseShift","waveform","internalResistance","seriesResistance"]);
+    if(type==="CurrentElm")special.add("maxVoltage");
+    if(isReviewedGate(type)){special.add("propagationDelay");special.add("highVoltage");}
     return Object.entries(spec.parameters).filter(([name,field])=>field.flag===undefined&&!field.createOnly&&!special.has(name)&&["finite","positive","nonnegative","fraction","integer"].includes(field.rule)).map(([name])=>name);
 }
 export function componentModelReferences(type:string){
@@ -79,6 +102,7 @@ export function checkValue(rule:Rule,value:unknown):string|null{
     if(rule==="integer"&&!Number.isSafeInteger(value))return "Expected integer";
     if(rule==="waveform"&&(!Number.isInteger(value)||value<0||value>6))return "Waveform must be integer 0..6";
     if(rule==="fraction"&&(value<0||value>1))return "Expected fraction 0..1";
+    if(rule==="gateInputs"&&(!Number.isInteger(value)||value<1||value>8))return "Gate input count must be integer 1..8";
     if(rule==="inputs"&&(!Number.isInteger(value)||value<0||value>8))return "Input count must be integer 0..8";
     return null;
 }

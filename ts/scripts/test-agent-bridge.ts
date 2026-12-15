@@ -300,9 +300,79 @@ try {
         await a.loadCircuit('<cir><R x="64 64 64 32" f="0" wf="0" maxv="5"/><R x="64 64 96 64" f="0" wf="0" maxv="3"/><r x="64 64 160 64" f="0" r="1000"/><R x="256 64 256 32" f="0" wf="0" maxv="2"/><g x="256 64 256 96" f="0"/></cir>',"strict");
         const faultXml=a.getCircuit(),fault=a.analyzeCircuit();
         check(fault.issues.some(i=>i.code==="CONFLICTING_IDEAL_DC_SOURCES")&&fault.issues.some(i=>i.code==="IDEAL_DC_SOURCE_SHORT")&&fault.issues.some(i=>i.code==="DANGLING_PIN_CANDIDATE")&&a.getCircuit()===faultXml,"static fault detection without solving");
-        return {first,second,count,dc:run3.measurements[0].values,ac:acMetrics,knowledge:"PASS",validation:"PASS",complexEdit:"PASS",preview:"PASS",switchPower:"PASS",timerFree:"PASS",continuation:"PASS",diodeModels:"PASS",modelFamilies:"PASS",parameterPatch:"PASS",identity:"PASS",nativeTopology:"PASS",revisionAppend:"PASS",structuredBuild:"PASS",designSnapshot:"PASS",designDiff:"PASS",labelEdit:"PASS",mixedPatch:"PASS",staticAnalysis:"PASS",interactive:ac.performance,fast:fastAc.performance};
+        // Native mixed-signal truth table through the shared structured registry.
+        await a.loadCircuit('<cir ts="5e-6"/>',"strict");
+        const gateNames=["And","Nand","Or","Nor","Xor","Xnor"];
+        const digitalComponents=[
+            {ref:"A",type:"RailElm",parameters:{waveform:0,maxVoltage:5}},
+            {ref:"B",type:"RailElm",parameters:{waveform:0,maxVoltage:0}},
+            ...gateNames.map((name,i)=>({ref:"GATE_"+i,type:name+"GateElm",parameters:{inputCount:2,highVoltage:5,propagationDelay:0}})),
+            {ref:"NOT_A",type:"InverterElm",parameters:{highVoltage:5,slewRate:0.5}},
+            {ref:"INDICATOR",type:"LogicOutputElm",parameters:{threshold:2.5}},
+            {ref:"THREE_INPUT",type:"AndGateElm",parameters:{inputCount:3,highVoltage:5}}
+        ];
+        const digitalNets=[
+            {name:"INPUT_A",pins:[{ref:"A",pin:0},...gateNames.map((_,i)=>({ref:"GATE_"+i,pin:0})),{ref:"NOT_A",pin:0},{ref:"THREE_INPUT",pin:0},{ref:"THREE_INPUT",pin:2}]},
+            {name:"INPUT_B",pins:[{ref:"B",pin:0},...gateNames.map((_,i)=>({ref:"GATE_"+i,pin:1})),{ref:"THREE_INPUT",pin:1}]},
+            ...gateNames.map((_,i)=>({name:"OUT_"+i,pins:[{ref:"GATE_"+i,pin:2},...(i===0?[{ref:"INDICATOR",pin:0}]:[])]})),
+            {name:"OUT_NOT",pins:[{ref:"NOT_A",pin:1}]},
+            {name:"OUT_THREE",pins:[{ref:"THREE_INPUT",pin:3}]}
+        ];
+        const digital=await a.buildCircuit({expectedRevision:a.getDesign({pause:true}).revision,components:digitalComponents,nets:digitalNets});
+        check(digital.applied&&a.listComponents().find(e=>e.ref==="THREE_INPUT").ports.length===4,"native dynamic gate pin count");
+        check(a.validateCircuit(a.getCircuit(),true).valid,"reviewed digital XML roundtrip "+JSON.stringify(a.validateCircuit(a.getCircuit(),true).issues));
+        const sigs=[...gateNames.map((_,i)=>"V(OUT_"+i+")"),"V(OUT_NOT)","V(OUT_THREE)"];
+        const measureDigital=async(expected)=>{
+            const run=await a.simulateTransient({duration:.001,mode:"fast",start:"reset",signals:sigs,measurements:sigs.map(signal=>({signal,metrics:["mean"]}))});
+            check(run.targetReached&&run.measurements.every((m,i)=>Math.abs(m.values.mean-expected[i])<.1),"digital truth values "+JSON.stringify(run.measurements));
+        };
+        await measureDigital([0,5,5,0,5,0,0,0]);
+        const inputB=digital.components.find(e=>e.ref==="B");
+        a.patchCircuit(a.getDesign().revision,[{op:"set_parameters",id:inputB.uid,parameters:{maxVoltage:5}}]);
+        await measureDigital([5,0,5,0,0,5,0,5]);
+        await a.loadCircuit('<cir ts="5e-6"/>',"strict");
+        const currentBuilt=await a.buildCircuit({expectedRevision:a.getDesign({pause:true}).revision,components:[
+            {ref:"ISRC",type:"CurrentElm",parameters:{currentValue:.001,maxVoltage:0}},
+            {ref:"LOAD",type:"ResistorElm",parameters:{resistance:2000}},
+            {ref:"GND1",type:"GroundElm"}
+        ],nets:[
+            {name:"CURRENT_OUT",pins:[{ref:"ISRC",pin:1},{ref:"LOAD",pin:0}]},
+            {name:"CURRENT_GND",pins:[{ref:"ISRC",pin:0},{ref:"LOAD",pin:1},{ref:"GND1",pin:0}]}
+        ]});
+        const currentSig="I("+currentBuilt.components.find(e=>e.ref==="ISRC").id+")";
+        const currentRun=await a.simulateTransient({duration:.001,mode:"fast",start:"reset",signals:["V(CURRENT_OUT)",currentSig],measurements:[{signal:"V(CURRENT_OUT)",metrics:["mean"]},{signal:currentSig,metrics:["mean"]}]});
+        check(currentRun.targetReached&&Math.abs(currentRun.measurements[0].values.mean-2)<.01&&Math.abs(currentRun.measurements[1].values.mean-.001)<1e-7,"native current source "+JSON.stringify(currentRun.measurements));
+        const cancelledBase=a.getDesign({includeXml:true}),controller=new AbortController();
+        controller.abort();
+        let cancelled=false;try{await a.patchCircuitAsync(cancelledBase.revision,[{op:"remove",id:"LOAD"}],controller.signal);}catch{cancelled=true;}
+        check(cancelled&&a.getCircuit()===cancelledBase.xml,"cancel before structural commit");
+        return {first,second,count,dc:run3.measurements[0].values,ac:acMetrics,knowledge:"PASS",validation:"PASS",complexEdit:"PASS",preview:"PASS",switchPower:"PASS",timerFree:"PASS",continuation:"PASS",diodeModels:"PASS",modelFamilies:"PASS",parameterPatch:"PASS",identity:"PASS",nativeTopology:"PASS",revisionAppend:"PASS",structuredBuild:"PASS",designSnapshot:"PASS",designDiff:"PASS",labelEdit:"PASS",mixedPatch:"PASS",staticAnalysis:"PASS",digitalGates:"PASS",currentSource:"PASS",cancelledPatch:"PASS",interactive:ac.performance,fast:fastAc.performance};
     })()`);
-    console.log("Agent bridge smoke PASS", result);
+    // Real editor keyboard handlers, rather than simulating undo by reimport.
+    const originalIdentity=await page.evaluate(String.raw`(async()=>{
+        const a=window.CircuitJS1.agent;
+        await a.loadCircuit('<cir><r x="64 64 160 64" f="0" r="1000"/></cir>',"strict");
+        a.pause();
+        document.activeElement?.blur();
+        window.getSelection()?.removeAllRanges();
+        return a.listComponents()[0];
+    })()`);
+    await page.keyboard.press("Control+a");
+    await page.keyboard.press("Control+c");
+    await page.keyboard.press("Control+v");
+    await page.waitForFunction("window.CircuitJS1.agent.listComponents().length===2");
+    const pasted=await page.evaluate("window.CircuitJS1.agent.listComponents()");
+    const copy=pasted.find((e:{uid:string})=>e.uid!==originalIdentity.uid);
+    if(!copy||copy.ref===originalIdentity.ref||!pasted.some((e:{uid:string;ref:string})=>e.uid===originalIdentity.uid&&e.ref===originalIdentity.ref))throw Error("Native copy/paste identity collision");
+    await page.keyboard.press("Control+z");
+    await page.waitForFunction("window.CircuitJS1.agent.listComponents().length===1");
+    const undone=await page.evaluate("window.CircuitJS1.agent.listComponents()[0]");
+    if(undone.uid!==originalIdentity.uid||undone.ref!==originalIdentity.ref)throw Error("Native undo lost identity");
+    await page.keyboard.press("Control+y");
+    await page.waitForFunction("window.CircuitJS1.agent.listComponents().length===2");
+    const redone=await page.evaluate("window.CircuitJS1.agent.listComponents()");
+    if(!redone.some((e:{uid:string;ref:string})=>e.uid===copy.uid&&e.ref===copy.ref)||!redone.some((e:{uid:string;ref:string})=>e.uid===originalIdentity.uid&&e.ref===originalIdentity.ref))throw Error("Native redo lost copied identity");
+    console.log("Agent bridge smoke PASS", {...result,editorCopyUndoRedo:"PASS"});
 } finally {
     await browser?.close();
     await server.close();
