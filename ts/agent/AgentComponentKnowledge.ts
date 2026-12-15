@@ -21,7 +21,7 @@ const gateFields:Record<string,Field>={
     highVoltage:f("hi","positive","V"),propagationDelay:f("pd","nonnegative","s"),
     schmitt:{xml:"f",rule:"boolean",flag:2,note:"Native Schmitt input thresholds"}
 };
-const gateSpecs:Record<string,Spec>=Object.fromEntries(gateTypes.map(type=>[type,{
+const gateSpecs:Record<string,Spec>=Object.fromEntries(gateTypes.map((type):[string,Spec]=>[type,{
     xml:type.replace("GateElm",""),pins:[],parameters:gateFields,extra:{o:"finite"},
     behavior:"Inputs 0..inputCount-1, output pin inputCount. Native ground-referenced output, high voltage in V, propagation delay in seconds; zero delay is native instant mode. XOR is parity. Read native pin geometry. Imported flags may invert inputs.",
     structured:true,source:"GateElm.ts"

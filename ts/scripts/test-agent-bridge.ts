@@ -349,30 +349,42 @@ try {
         return {first,second,count,dc:run3.measurements[0].values,ac:acMetrics,knowledge:"PASS",validation:"PASS",complexEdit:"PASS",preview:"PASS",switchPower:"PASS",timerFree:"PASS",continuation:"PASS",diodeModels:"PASS",modelFamilies:"PASS",parameterPatch:"PASS",identity:"PASS",nativeTopology:"PASS",revisionAppend:"PASS",structuredBuild:"PASS",designSnapshot:"PASS",designDiff:"PASS",labelEdit:"PASS",mixedPatch:"PASS",staticAnalysis:"PASS",digitalGates:"PASS",currentSource:"PASS",cancelledPatch:"PASS",interactive:ac.performance,fast:fastAc.performance};
     })()`);
     // Real editor keyboard handlers, rather than simulating undo by reimport.
-    const originalIdentity=await page.evaluate(String.raw`(async()=>{
+    type EditorIdentity={uid:string;ref:string};
+    function readIdentity(value:unknown):EditorIdentity {
+        if(!value||typeof value!=="object"||!("uid" in value)||!("ref" in value)||
+            typeof value.uid!=="string"||typeof value.ref!=="string"||
+            !/^u[0-9a-f]{32}$/.test(value.uid)||!/^[A-Z][A-Z0-9_]{0,63}$/.test(value.ref))
+            throw Error("Invalid editor identity: "+JSON.stringify(value));
+        return {uid:value.uid,ref:value.ref};
+    }
+    function readIdentities(value:unknown):EditorIdentity[] {
+        if(!Array.isArray(value))throw Error("Expected editor identity array");
+        return value.map(readIdentity);
+    }
+    const originalIdentity=readIdentity(await page.evaluate(String.raw`(async()=>{
         const a=window.CircuitJS1.agent;
         await a.loadCircuit('<cir><r x="64 64 160 64" f="0" r="1000"/></cir>',"strict");
         a.pause();
         document.activeElement?.blur();
         window.getSelection()?.removeAllRanges();
         return a.listComponents()[0];
-    })()`);
+    })()`));
     await page.keyboard.press("Control+a");
     await page.keyboard.press("Control+c");
     await page.keyboard.press("Control+v");
     await page.waitForFunction("window.CircuitJS1.agent.listComponents().length===2");
-    const pasted=await page.evaluate("window.CircuitJS1.agent.listComponents()");
+    const pasted=readIdentities(await page.evaluate("window.CircuitJS1.agent.listComponents()"));
     const copy=pasted.find((e:{uid:string})=>e.uid!==originalIdentity.uid);
     if(!copy||copy.ref===originalIdentity.ref||!pasted.some((e:{uid:string;ref:string})=>e.uid===originalIdentity.uid&&e.ref===originalIdentity.ref))throw Error("Native copy/paste identity collision");
     await page.keyboard.press("Control+z");
     await page.waitForFunction("window.CircuitJS1.agent.listComponents().length===1");
-    const undone=await page.evaluate("window.CircuitJS1.agent.listComponents()[0]");
+    const undone=readIdentity(await page.evaluate("window.CircuitJS1.agent.listComponents()[0]"));
     if(undone.uid!==originalIdentity.uid||undone.ref!==originalIdentity.ref)throw Error("Native undo lost identity");
     await page.keyboard.press("Control+y");
     await page.waitForFunction("window.CircuitJS1.agent.listComponents().length===2");
-    const redone=await page.evaluate("window.CircuitJS1.agent.listComponents()");
+    const redone=readIdentities(await page.evaluate("window.CircuitJS1.agent.listComponents()"));
     if(!redone.some((e:{uid:string;ref:string})=>e.uid===copy.uid&&e.ref===copy.ref)||!redone.some((e:{uid:string;ref:string})=>e.uid===originalIdentity.uid&&e.ref===originalIdentity.ref))throw Error("Native redo lost copied identity");
-    console.log("Agent bridge smoke PASS", {...result,editorCopyUndoRedo:"PASS"});
+    console.log("Agent bridge smoke PASS", result, {editorCopyUndoRedo:"PASS"});
 } finally {
     await browser?.close();
     await server.close();
