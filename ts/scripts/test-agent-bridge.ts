@@ -81,9 +81,9 @@ try {
         const sig="V("+res.id+".0,"+res.id+".1)";
         const ac=await a.simulateTransient({duration:.006,start:"reset",signals:[sig],measurements:[{signal:sig,window:[.001,.005],threshold:0,metrics:["mean","rms","frequency","dutyCycle","peakToPeak"]}]});
         check(ac.targetReached,JSON.stringify(ac));
-        const v=ac.measurements[0].values;
-        check(Math.abs(v.rms-Math.SQRT1_2)<.025&&Math.abs(v.frequency-1000)<15&&Math.abs(v.peakToPeak-2)<.05&&Math.abs(v.dutyCycle-.5)<.025,JSON.stringify(v));
-        return {first,second,count,dc:run3.measurements[0].values,ac:v};
+        const acMetrics=ac.measurements[0].values;
+        check(Math.abs(acMetrics.rms-Math.SQRT1_2)<.025&&Math.abs(acMetrics.frequency-1000)<15&&Math.abs(acMetrics.peakToPeak-2)<.05&&Math.abs(acMetrics.dutyCycle-.5)<.025,JSON.stringify(acMetrics));
+        return {first,second,count,dc:run3.measurements[0].values,ac:acMetrics};
     })()`);
     console.log("Agent bridge smoke PASS", result);
 } finally {
