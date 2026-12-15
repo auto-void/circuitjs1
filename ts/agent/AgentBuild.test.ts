@@ -6,7 +6,7 @@ describe("structured scalar net compiler",()=>{
         const p=planPlacements([{ref:"R1",type:"ResistorElm"},{ref:"R2",type:"ResistorElm",placement:{x:0,y:0,x2:64,y2:0}}]);
         expect(p[0].placement).toEqual({x:64,y:96,x2:160,y2:96});
         expect(p[1].placement.x).toBe(0);
-        expect(()=>planPlacements([{ref:"R1",type:"ResistorElm"},{ref:"R1",type:"ResistorElm"}])).toThrow("duplicate");
+        expect(()=>planPlacements([{ref:"R1",type:"ResistorElm"},{ref:"R1",type:"ResistorElm"}])).toThrow("Duplicate component ref at index 1: R1");
     });
     it("accepts case-sensitive refs and reports invalid and duplicate refs separately",()=>{
         const comps=planPlacements([{ref:"Cout",type:"c"},{ref:"COUT",type:"CapacitorElm"}]);
