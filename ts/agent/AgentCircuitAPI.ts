@@ -1,4 +1,7 @@
 import { ElementFactory } from "../ElementFactory";
+import { DiodeModel } from "../DiodeModel";
+import { Scope } from "../Scope";
+import {makeRunProfile,summarizeProfile,type RunMode} from "./AgentRunProfile";
 import { CirSim } from "../CirSim";
 import { WaveRun, validateMeasurements, type Measurement, type SignalMeta } from "./AgentWaveform";
 import {specs,specFor,structuredRules,parameterValue,pinNames,checkValue,describeExpressionLanguage,validateCircuit,type ParameterValue} from "./AgentComponentKnowledge";
@@ -117,6 +120,9 @@ export class AgentCircuitAPI {
     describeComponents(types:string[]){
         requireCondition(Array.isArray(types)&&types.length>=1&&types.length<=16&&types.every(t=>typeof t==="string"),"Expected 1..16 component types or XML tags");
         return types.map(requested=>{
+            if(requested==="cir")return {requested,type:"circuit XML root",reviewed:true,structured:false,source:"CircuitXMLDeserializer.ts / CircuitXMLSerializer.ts",behavior:"Full circuit XML; ts max timestep seconds, mts minimum timestep seconds, ic simulation speed, f flags (64 adaptive steps, 128 auto DC on reset), vr display voltage range. cb/pb display settings; st solver type."};
+            if(requested==="dm"||requested==="DiodeModel")return {requested,type:"DiodeModel",reviewed:true,structured:false,source:"DiodeModel.ts",xmlType:"dm",parameters:{nm:"model name",is:"saturation current A",rs:"series resistance ohm",n:"emission coefficient",bv:"breakdown voltage V (0 disables)",fi:"forward current",f:"flags"},behavior:"Define model before diode referencing its mo. Missing names may fall back to default; use actual registered names.",models:DiodeModel.getModelList(false).slice(0,100).map(m=>({name:m.name,builtIn:m.builtIn,saturationCurrent:m.saturationCurrent,seriesResistance:m.seriesResistance,emissionCoefficient:m.emissionCoefficient,breakdownVoltage:m.breakdownVoltage}))};
+            if(requested==="o"||requested==="Scope")return {requested,type:"Scope XML",reviewed:true,structured:false,source:"ScopeSerializer.ts / ScopeTrigger.ts",xmlType:"o",behavior:"Place after circuit elements. en is zero-based element index in serialized circuit, not Agent ID. sp scope speed; p position; f native display flags (x-prefixed hex supported). Child p has v plot value, sc scale, optional e element index, f hexadecimal plot flags, ms manual scale and mp position. Preserve native exported flags instead of guessing. Trigger settings are optional. Embedded ScopeElm is a different native component; this describes external scopes only.",plotValues:{voltage:Scope.VAL_VOLTAGE,current:Scope.VAL_CURRENT,power:Scope.VAL_POWER},validation:"Auxiliary XML still has partial schema coverage."};
             const type=specFor(requested)?requested:CirSim.xmlDumpTypeMap.get(requested)??requested;
             const s=specFor(type);
             if(!s)return {requested,type,reviewed:false,registered:ElementFactory.hasClass(type)||Boolean(ElementFactory.getLazyClass(type))||Array.from(CirSim.xmlDumpTypeMap.values()).includes(type),xmlTypes:Array.from(CirSim.xmlDumpTypeMap).filter(([,v])=>v===type).map(([k])=>k),note:"No reviewed semantic schema for this type. Do not invent parameters or pin semantics."};
@@ -144,27 +150,47 @@ export class AgentCircuitAPI {
         this.app.undoManager?.pushUndo();
         this.app.undoManager?.writeRecoveryToStorage();
     }
+    private buildDetached(specs:ComponentSpec[]){
+        requireCondition(Array.isArray(specs)&&specs.length>0&&specs.length<=256,"Expected 1..256 components");
+        for(const s of specs){
+            requireCondition(s&&typeof s.type==="string","Invalid component");
+            for(const p of [s.x,s.y,s.x2,s.y2])coordinate(p);
+            requireCondition(s.x!==s.x2||s.y!==s.y2,"Zero-length component");
+            validateParameters(s.type,s.parameters??{});
+        }
+        const additions:any[]=[];
+        try{
+            for(const s of specs){
+                const elm=this.app.constructElement(s.type==="VoltageElm"?"DCVoltageElm":s.type,s.x,s.y);
+                requireCondition(elm,"Could not construct "+s.type);
+                additions.push(elm);
+                applyParameters(elm,s.type,s.parameters??{});
+                elm.allocNodes();elm.setPosition(s.x,s.y,s.x2,s.y2);
+                requireCondition(!elm.creationFailed(),"Component placement failed");
+            }
+            return additions;
+        }catch(e){for(const elm of additions)elm.delete();throw e;}
+    }
+    async previewComponents(specs:ComponentSpec[],signal?:AbortSignal){
+        this.editable();
+        requireCondition(Array.isArray(specs)&&specs.length>0&&specs.length<=32,"Expected 1..32 preview components");
+        for(const s of specs){requireCondition(s&&typeof s.type==="string","Invalid component");validateParameters(s.type,s.parameters??{});}
+        this.busy=true;
+        let detached:any[]=[];
+        try{
+            await ElementFactory.ensureLoaded(specs.map(s=>s.type==="VoltageElm"?"DCVoltageElm":s.type));signal?.throwIfAborted();
+            detached=this.buildDetached(specs);
+            return {circuitModified:false,components:detached.map((elm,i)=>{
+                const spec=specs[i],names=pinNames(spec.type,elm.inputCount);
+                return {index:i,type:spec.type,xmlType:elm.getXmlDumpType(),parameters:Object.fromEntries(Object.entries(specFor(spec.type)!.parameters).map(([name,field])=>[name,parameterValue(elm,name,field)])),ports:Array.from({length:elm.getPostCount()},(_,pin)=>{const p=elm.getPost(pin);return {pin,name:names[pin]??null,x:p?.x??null,y:p?.y??null,z:p?.z??0,width:elm.getPostWidth(pin)};})};
+            })};
+        }finally{for(const elm of detached)elm.delete();this.busy=false;}
+    }
     addComponents(specs: ComponentSpec[]) {
         this.editable();
-        requireCondition(Array.isArray(specs) && specs.length > 0 && specs.length <= 256, "Expected 1 to 256 components");
-        // Validate the entire batch before altering the live circuit.
-        for (const s of specs) {
-            requireCondition(s && typeof s.type === "string", "Invalid component");
-            for (const v of [s.x, s.y, s.x2, s.y2]) coordinate(v);
-            requireCondition(s.x !== s.x2 || s.y !== s.y2, "Zero-length component");
-            validateParameters(s.type, s.parameters ?? {});
-        }
-        const additions = specs.map(s => {
-            const elm = this.app.constructElement(s.type==="VoltageElm"?"DCVoltageElm":s.type, s.x, s.y);
-            requireCondition(elm, "Could not construct " + s.type);
-            applyParameters(elm,s.type,s.parameters??{});
-            elm.allocNodes();
-            elm.setPosition(s.x, s.y, s.x2, s.y2);
-            requireCondition(!elm.creationFailed(), "Component placement failed");
-            return elm;
-        });
+        const additions=this.buildDetached(specs);
         this.commit(additions);
-        return additions.map(e => this.id(e));
+        return additions.map(e=>this.id(e));
     }
     updateComponent(id: string, parameters: Record<string,ParameterValue>) {
         this.editable();
@@ -228,7 +254,7 @@ export class AgentCircuitAPI {
     private signalReader(signal:string):{meta:SignalMeta;read:()=>number}{
         requireCondition(typeof signal==="string"&&signal.length<=200,"Invalid signal");
         const m=/^(V|I|P)\(([^()]+)\)$/.exec(signal.trim());
-        requireCondition(m,"Use V(label), V(e1.0), V(e1.0,e2.1), I(e1), or P(e1)");
+        requireCondition(m,"Use V(label), V(e1.0), V(e1.0,e2.1), I(e1), I(e1.0), or P(e1)");
         const resolve=(token:string)=>{
             const p=/^(e\d+)\.(\d+)$/.exec(token.trim());
             if(p){const elm=this.find(p[1]),pin=Number(p[2]);this.pin({id:p[1],pin});return {elm,pin};}
@@ -245,11 +271,47 @@ export class AgentCircuitAPI {
             const p=resolve(parts[0]),q=parts.length===2?resolve(parts[1]):undefined;
             return {meta:{signal,unit:"V",direction:"first node minus second node (or solver ground)"},read:()=>voltage(p)-(q?voltage(q):0)};
         }
-        const e=this.find(m[2].trim());
-        requireCondition(e.getPostCount()===2&&e.getPostWidth(0)===1&&e.getPostWidth(1)===1,"I/P currently require a scalar two-terminal element; use a series current-sense element for multi-terminal devices");
-        requireCondition(m[1]!=="P"||!e.isRemovableWire(),"Power is not supported for wires");
-        const meta={signal,unit:m[1]==="I"?"A":"W",direction:"native element reference direction; consult element convention"};
-        return {meta,read:()=>m[1]==="I"?e.getCurrent():e.getPower()};
+        const token=m[2].trim(),pinRef=/^(e\d+)\.(\d+)$/.exec(token);
+        requireCondition(!pinRef||m[1]==="I","Only I accepts a pin-qualified element ID");
+        const e=this.find(pinRef?pinRef[1]:token),type=e.getClassName(),n=e.getPostCount();
+        const isSwitch=type==="AnalogSwitchElm"||type==="AnalogSwitch2Elm";
+        const reviewedPinTypes=["ResistorElm","CapacitorElm","InductorElm","VoltageElm","DCVoltageElm","ACVoltageElm","RailElm","DiodeElm","AnalogSwitchElm","AnalogSwitch2Elm","OpAmpElm","ComparatorElm","VCVSElm","VCCSElm"];
+        const scalar=Array.from({length:n},(_,i)=>e.getPostWidth(i)===1).every(Boolean);
+        const pinCurrent=(pin:number)=>{
+            const vol=(i:number)=>voltage({elm:e,pin:i});
+            // Native switch getCurrentIntoNode omits off-branch leakage/pulldowns.
+            // Reconstruct external pin currents directly from the actual stamped branch
+            // resistances and solved voltages. Positive means INTO the component.
+            if(type==="AnalogSwitchElm"){
+                if(pin===2)return 0;
+                const branch=e.needsPulldown()&&e.open?0:(vol(0)-vol(1))/(e.open?e.r_off:e.r_on);
+                return (pin===0?branch:-branch)+(e.needsPulldown()?vol(pin)/e.r_off:0);
+            }
+            if(type==="AnalogSwitch2Elm"){
+                if(pin===3)return 0;
+                const selected=e.open?2:1,other=e.open?1:2;
+                const active=(vol(0)-vol(selected))/e.r_on;
+                const inactive=e.needsPulldown()?0:(vol(0)-vol(other))/e.r_off;
+                if(pin===0)return active+inactive;
+                return (pin===selected?-active:-inactive)+(e.needsPulldown()?vol(pin)/e.r_off:0);
+            }
+            return -e.getCurrentIntoNode(pin);
+        };
+        if(pinRef){
+            const pin=Number(pinRef[2]);this.pin({id:pinRef[1],pin});
+            requireCondition(reviewedPinTypes.includes(type)&&scalar,"Pin-current semantics not reviewed for "+type);
+            return {meta:{signal,unit:"A",direction:"positive into component at specified pin; native model terminal current"+(isSwitch?", includes modeled off leakage/pulldown":"")},read:()=>pinCurrent(pin)};
+        }
+        if(m[1]==="I"){
+            requireCondition(scalar&&(n===2||isSwitch||type==="RailElm"),"Ambiguous multi-terminal current; use I(elementId.pin)");
+            return {meta:{signal,unit:"A",direction:isSwitch?"native switch branch current, not total terminal current; use I(id.pin) for leakage-aware pin current":"native element reference direction; consult element convention"},read:()=>e.getCurrent()};
+        }
+        requireCondition(!e.isRemovableWire(),"Power is not supported for wires");
+        if(scalar&&n===2)return {meta:{signal,unit:"W",direction:"native element power convention"},read:()=>e.getPower()};
+        requireCondition(scalar&&reviewedPinTypes.includes(type)&&n>0,"External terminal power not reviewed for "+type);
+        return {meta:{signal,unit:"W",direction:"net power entering modeled external terminals, sum V(pin)*I_into(pin); ideal/internal supplies are not included"},read:()=>{
+            let power=0;for(let pin=0;pin<n;pin++)power+=voltage({elm:e,pin})*pinCurrent(pin);return power;
+        }};
     }
     private readers(signals:string[]){
         requireCondition(Array.isArray(signals)&&signals.length>=1&&signals.length<=16&&new Set(signals).size===signals.length,"Expected 1..16 distinct signals");
@@ -269,10 +331,11 @@ export class AgentCircuitAPI {
         finally{this.app.autoDCOnReset=old;this.app.setSimRunning(false);}
         return {...this.status(),state:"native_reset",dcOperatingPoint};
     }
-    async simulateTransient(options:{duration:number;signals:string[];start?:"reset"|"continue";timeoutMs?:number;maxTimeStep?:number;maxSamples?:number;measurements?:Measurement[]}){
+    async simulateTransient(options:{duration:number;signals:string[];start?:"reset"|"continue";timeoutMs?:number;maxTimeStep?:number;maxSamples?:number;measurements?:Measurement[];mode?:RunMode}){
         this.editable();
         requireCondition(options&&typeof options==="object","Missing transient options");
-        const {duration,signals,start="continue",timeoutMs=60000,maxTimeStep,maxSamples=250000,measurements=[]}=options;
+        const {duration,signals,start="continue",timeoutMs=60000,maxTimeStep,maxSamples=250000,measurements=[],mode="interactive"}=options;
+        requireCondition(mode==="interactive"||mode==="fast","mode must be interactive or fast");
         requireCondition(start==="continue"||start==="reset","start must be reset or continue");
         requireCondition(Number.isFinite(duration)&&duration>0&&duration<=60,"duration must be >0 and <=60 simulated seconds");
         requireCondition(Number.isFinite(timeoutMs)&&timeoutMs>=100&&timeoutMs<=300000,"timeoutMs must be 100..300000");
@@ -291,12 +354,13 @@ export class AgentCircuitAPI {
         const t0=this.app.sim.t,target=t0+duration;
         requireCondition(Number.isFinite(t0)&&target>t0,"Invalid simulation start/target");
         const run=new WaveRun("run_"+this.nextRun++,t0,target,readers.map(r=>r.meta),maxSamples);
-        const began=performance.now(),deadline=began+timeoutMs;
+        const began=performance.now(),deadline=began+timeoutMs,profile=makeRunProfile(mode);
         let reason="stopped",detail:string|null=null,done=false,nodes:unknown;
         const list=this.app.elmList,componentCount=list.length;
         this.busy=true;
         const stop=(why:string,message:string|null=null)=>{reason=why;detail=message;done=true;this.app.setSimRunning(false);};
         try{
+            this.app.agentRunProfile=profile;
             // Hook runs after convergence and stepFinished, not once per UI frame.
             this.app.agentAcceptedStep=()=>{
                 try{
@@ -306,6 +370,7 @@ export class AgentCircuitAPI {
                     const t=this.app.sim.t,dt=this.app.sim.timeStep;
                     requireCondition(Number.isFinite(dt)&&dt>0&&Math.abs((t-dt)-run.end)<=Math.max(1e-13,Math.abs(t)*1e-10),"Simulation time reset or discontinuity");
                     run.append(t,readers.map(r=>r.read()));
+                    profile.minAcceptedStep=Math.min(profile.minAcceptedStep,dt);profile.maxAcceptedStep=Math.max(profile.maxAcceptedStep,dt);
                     if(t>=target)stop("complete");
                     else if(run.count>=run.capacity)stop("sample_limit","Recorded sample capacity reached");
                     else if(performance.now()>=deadline)stop("timeout","Wall-time limit reached");
@@ -323,12 +388,14 @@ export class AgentCircuitAPI {
             if(this.app.stopMessage){reason="solver_error";detail=this.app.stopMessage;}
             if(this.app.consoleExceptionOccurred){reason="solver_error";detail=detail??"Simulator reported an internal exception";}
         }finally{
-            this.app.agentAcceptedStep=null;
+            this.app.agentAcceptedStep=null;this.app.agentRunProfile=null;
             this.app.setSimRunning(false);this.busy=false;
         }
         this.runs.set(run.id,run);
         while(this.runs.size>3)this.runs.delete(this.runs.keys().next().value!);
-        return {runId:run.id,reason,targetReached:reason==="complete",detail,startTime:run.start,targetTime:run.target,endTime:run.end,elapsed:run.end-run.start,acceptedSteps:run.count,wallTimeMs:performance.now()-began,signals:run.signals,measurements:queries.map(q=>run.measure(q)),rawDataAvailable:run.count>0,retention:"last 3 runs in current browser page",...this.status()};
+        const wallTimeMs=performance.now()-began,measurementStarted=performance.now(),measured=queries.map(q=>run.measure(q));
+        const performanceStats=summarizeProfile(profile,run.count,wallTimeMs,performance.now()-measurementStarted);
+        return {runId:run.id,reason,targetReached:reason==="complete",detail,startTime:run.start,targetTime:run.target,endTime:run.end,elapsed:run.end-run.start,acceptedSteps:run.count,wallTimeMs,performance:performanceStats,signals:run.signals,measurements:measured,rawDataAvailable:run.count>0,retention:"last 3 runs in current browser page",...this.status()};
     }
     private getRun(id:string){
         const r=this.runs.get(id);requireCondition(r,"Unknown or evicted waveform run: "+id);return r;
@@ -369,7 +436,7 @@ export class AgentCircuitAPI {
     }
     publicAPI() {
         return {
-            version: 3,
+            version: 4,
             status: () => this.status(),
             getCircuit: () => this.app.dumpCircuit(),
             loadCircuit: (text: string,validation?:ValidationMode) => this.loadCircuit(text,validation),
@@ -377,6 +444,7 @@ export class AgentCircuitAPI {
             describeExpressionLanguage:(expression?:string)=>describeExpressionLanguage(expression),
             validateCircuit:(text:string,strict?:boolean)=>this.validateCircuit(text,strict),
             addComponentsAsync:(specs:ComponentSpec[],signal?:AbortSignal)=>this.addComponentsAsync(specs,signal),
+            previewComponents:(specs:ComponentSpec[],signal?:AbortSignal)=>this.previewComponents(specs,signal),
             catalog: () => this.catalog(),
             listComponents: () => this.listComponents(),
             addComponents: (specs: ComponentSpec[]) => this.addComponents(specs),

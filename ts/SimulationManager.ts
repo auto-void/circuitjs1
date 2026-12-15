@@ -1656,10 +1656,13 @@ export class SimulationManager {
 	// the clock
 	const testHooks = SimulationManager.testHooks;
 	const fixedSteps = testHooks?.fixedStepsPerFrame() ?? 0;
+	const profile=this.app.agentRunProfile;
+	const fast=profile?.mode==="fast"&&!testHooks;
+	const batchStarted=performance.now();
 
 	// Check if we don't need to run simulation (for very slow simulation speeds).
 	// If the circuit changed, do at least one iteration to make sure everything is consistent.
-	if (fixedSteps === 0 && 1000 >= steprate * (tm - this.lastIterTime) && !didAnalyze)
+	if (!fast && fixedSteps === 0 && 1000 >= steprate * (tm - this.lastIterTime) && !didAnalyze)
 	    return;
 
 	const delayWireProcessing = !this.app.agentAcceptedStep && this.app.scopeManager.canDelayWireProcessing();
@@ -1692,11 +1695,13 @@ export class SimulationManager {
 	    }
 
 	    let i: number, j: number, subiter: number;
+	    if(profile)profile.attemptedSteps++;
 	    for (i = 0; i !== this.elmArr.length; i++)
 		this.elmArr[i].startIteration();
 	    this.app.ui.steps++;
 	    const subiterCount = (this.adjustTimeStep && this.timeStep / 2 > this.minTimeStep) ? 100 : 5000;
 	    for (subiter = 0; subiter !== subiterCount; subiter++) {
+		if(profile)profile.solverIterations++;
 		this.converged = true;
 		this.subIterations = subiter;
 		for (let mi = 0; mi !== this.matrices!.length; mi++) {
@@ -1762,6 +1767,7 @@ export class SimulationManager {
 		    break;
 	    }
 	    if (subiter === subiterCount) {
+		if(profile)profile.rejectedSteps++;
 		// convergence failed
 		goodIterations = 0;
 		if (this.adjustTimeStep) {
@@ -1792,8 +1798,11 @@ export class SimulationManager {
 	    }
 	    for (i = 0; i !== this.elmArr.length; i++)
 		this.elmArr[i].stepFinished();
-	    if (!delayWireProcessing)
+	    if (!delayWireProcessing) {
+		const wireStarted=profile?performance.now():0;
 		this.calcWireCurrents();
+		if(profile)profile.wireMs+=performance.now()-wireStarted;
+	    }
 	    this.app.onTimeStep();
 	    this.stepsSinceReset++;
 	    const testBreak = testHooks != null && testHooks.checkTime();
@@ -1815,7 +1824,7 @@ export class SimulationManager {
 	    if (fixedSteps > 0) {
 		if (this.stepsSinceReset % fixedSteps === 0)
 		    break;
-	    } else if ((this.timeStepCount - timeStepCountAtFrameStart) * 1000 >= steprate * (tm - this.lastIterTime) || (tm - this.app.ui.lastFrameTime > frameTimeLimit))
+	    } else if (fast ? performance.now()-batchStarted>=30 : ((this.timeStepCount - timeStepCountAtFrameStart) * 1000 >= steprate * (tm - this.lastIterTime) || (tm - this.app.ui.lastFrameTime > frameTimeLimit)))
 		break;
 	    if (!this.app.simRunning)
 		break;

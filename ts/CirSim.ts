@@ -35,6 +35,7 @@ import { ScopeManager } from "./ScopeManager";
 import { ExportAsLocalFileDialog } from "./ExportAsLocalFileDialog";
 import { HookRegistry } from "./HookRegistry";
 import { UndoManager } from "./UndoManager";
+import type { RunProfile } from "./agent/AgentRunProfile";
 
 // GWT Timer equivalent — drives the simulation/render loop via setInterval
 class CirSimTimer {
@@ -116,6 +117,7 @@ export class CirSim {
     jsInterface: any = null;
     // Agent-only callback at accepted solver steps, separate from public ontimestep.
     agentAcceptedStep: (()=>void)|null=null;
+    agentRunProfile: RunProfile|null=null;
 
     analyzeFlag: boolean = false;
     savedFlag: boolean = false;
@@ -354,9 +356,13 @@ export class CirSim {
     getBackgroundColor(): any { return this.ui.getBackgroundColor(); }
 
     onTimeStep(): void {
-        this.agentAcceptedStep?.();
-        this.scopeManager.timeStep();
-        this.jsInterface?.callTimeStepHook();
+        const profile=this.agentRunProfile;
+        if(profile){
+            let began=performance.now();this.agentAcceptedStep?.();profile.captureMs+=performance.now()-began;
+            began=performance.now();this.scopeManager.timeStep();this.jsInterface?.callTimeStepHook();profile.scopeAndStepHookMs+=performance.now()-began;
+        }else{
+            this.agentAcceptedStep?.();this.scopeManager.timeStep();this.jsInterface?.callTimeStepHook();
+        }
     }
 
     needAnalyze(): void {

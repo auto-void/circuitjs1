@@ -85,10 +85,10 @@ function xmlValue(rule:Rule,s:string):unknown{
     return Number(s);
 }
 export function validateCircuit(text:unknown,registered:ReadonlyMap<string,string>,strict=true){
-    const issues:Issue[]=[];let checkedElements=0,unreviewedElements=0,totalElements=0;
-    const push=(severity:Issue["severity"],code:string,tag:string,message:string,element?:number,attribute?:string)=>{if(issues.length<200)issues.push({severity,code,tag,message,element,attribute});};
+    const issues:Issue[]=[];let checkedElements=0,unreviewedElements=0,totalElements=0,errorCount=0,warningCount=0;
+    const push=(severity:Issue["severity"],code:string,tag:string,message:string,element?:number,attribute?:string)=>{if(severity==="error")errorCount++;else warningCount++;const issue={severity,code,tag,message,element,attribute};if(issues.length<200)issues.push(issue);else if(severity==="error"){const index=issues.findIndex(i=>i.severity==="warning");if(index>=0)issues[index]=issue;}};
     // Keep coverage and validity separate; strict mode refuses unsupported schemas.
-    const report=(format:string)=>({format,valid:!issues.some(i=>i.severity==="error"),fullyCovered:format==="xml"&&unreviewedElements===0&&!issues.some(i=>i.severity==="error"),strict,checkedElements,unreviewedElements,totalElements,circuitModified:false,issues,limitations:"Schema preflight only; not a solver, electrical-rule check, or guarantee of model existence. Element indexes are 1-based direct XML children."});
+    const report=(format:string)=>({format,valid:errorCount===0,fullyCovered:format==="xml"&&unreviewedElements===0&&errorCount===0,errorCount,warningCount,issuesTruncated:errorCount+warningCount>issues.length,strict,checkedElements,unreviewedElements,totalElements,circuitModified:false,issues,limitations:"Schema preflight only; not a solver, electrical-rule check, or guarantee of model existence. Element indexes are 1-based direct XML children."});
     if(typeof text!=="string"||text.length>2_000_000||!text.trim()){push("error","INVALID_INPUT","cir","Expected nonempty circuit text <=2 MB");return report("unknown");}
     if(/^\s*\$/.test(text)){unreviewedElements++;push(strict?"error":"warning","LEGACY_UNVALIDATED","legacy","Legacy numeric dump types and positional tokens cannot be strictly checked; prefer XML.");return report("legacy");}
     if(/<!DOCTYPE|<!ENTITY/i.test(text)){push("error","UNSUPPORTED_DECLARATION","cir","DOCTYPE and ENTITY are not allowed");return report("xml");}
@@ -118,7 +118,7 @@ export function validateCircuit(text:unknown,registered:ReadonlyMap<string,strin
         if(!registered.has(tag)){push("error","UNKNOWN_ELEMENT",tag,"Unknown native XML element type",idx);continue;}
         const coords=el.getAttribute("x")?.split(" ");
         if(!coords||coords.length!==4||coords.some(v=>!/^[-+]?\d+$/.test(v)||!Number.isSafeInteger(Number(v))||Math.abs(Number(v))>1e6))push("error","INVALID_COORDINATES",tag,"x must contain four space-separated integer coordinates",idx,"x");
-        else if(tag!=="x"&&coords[0]===coords[2]&&coords[1]===coords[3])push("error","ZERO_LENGTH",tag,"Identical component endpoints",idx,"x");
+        else if(tag!=="x"&&Number(coords[0])===Number(coords[2])&&Number(coords[1])===Number(coords[3]))push("error","ZERO_LENGTH",tag,"Identical component endpoints",idx,"x");
         if(!s){unreviewedElements++;push(strict?"error":"warning","UNREVIEWED_ELEMENT",tag,"Known native element; parameter schema not reviewed",idx);continue;}
         checkedElements++;
         const rules:Record<string,Rule>={f:"integer",...s.extra};

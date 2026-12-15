@@ -83,6 +83,10 @@ try {
         check(ac.targetReached,JSON.stringify(ac));
         const acMetrics=ac.measurements[0].values;
         check(Math.abs(acMetrics.rms-Math.SQRT1_2)<.025&&Math.abs(acMetrics.frequency-1000)<15&&Math.abs(acMetrics.peakToPeak-2)<.05&&Math.abs(acMetrics.dutyCycle-.5)<.025,JSON.stringify(acMetrics));
+        // Same fixed-step sine fixture in both execution modes; validate measurements, not a flaky speed threshold.
+        const fastAc=await a.simulateTransient({duration:.006,start:"reset",mode:"fast",signals:[sig],measurements:[{signal:sig,window:[.001,.005],threshold:0,metrics:["mean","rms","frequency","dutyCycle","peakToPeak"]}]});
+        check(fastAc.targetReached&&fastAc.performance.mode==="fast"&&fastAc.performance.solverBatches>0&&fastAc.performance.solverIterations>=fastAc.acceptedSteps&&fastAc.performance.acceptedStepsPerSecond>0,"fast profile");
+        check(fastAc.acceptedSteps===ac.acceptedSteps&&Math.abs(fastAc.measurements[0].values.rms-acMetrics.rms)<1e-9&&Math.abs(fastAc.measurements[0].values.frequency-acMetrics.frequency)<1e-6,"fixed-step fast/interactive equivalence");
         // Knowledge is source-reviewed, not guessed; validation must not mutate the circuit.
         const descriptions=a.describeComponents(["ComparatorElm","as2","ln","VCVS"]);
         check(descriptions[0].pins[2].name.includes("open collector")&&descriptions[1].pins[3].name==="control"&&descriptions[2].parameters.label.xml==="te","verified knowledge");
@@ -97,6 +101,14 @@ try {
         const strictUnknown=a.validateCircuit('<cir><ADC x="0 0 64 0"/></cir>');
         check(!strictUnknown.valid&&strictUnknown.unreviewedElements===1,"strict unreviewed rejection");
         check(a.validateCircuit('<cir><ADC x="0 0 64 0"/></cir>',false).valid,"compatible unreviewed warning");
+        const overflow=a.validateCircuit('<cir>'+'<o/>'.repeat(205)+'<r x="0 0 64 0" r="-1"/></cir>',false);
+        check(!overflow.valid&&overflow.errorCount===1&&overflow.warningCount===205&&overflow.issuesTruncated&&overflow.issues.some(i=>i.severity==="error"),"error survives warning cap");
+        const beforePreview=a.getCircuit(),beforeIds=a.listComponents().map(e=>e.id).join(",");
+        const geometry=[{type:"AnalogSwitchElm",x:112,y:64,x2:240,y2:64,parameters:{onResistance:.05,pulldown:false}},{type:"ComparatorElm",x:384,y:64,x2:480,y2:64}];
+        const preview=await a.previewComponents(geometry);
+        check(preview.circuitModified===false&&preview.components[0].ports.length===3&&preview.components[1].ports.length===3,"preview geometry");
+        check(a.getCircuit()===beforePreview&&a.listComponents().map(e=>e.id).join(",")===beforeIds,"preview does not mutate circuit or IDs");
+        check(a.describeComponents(["dm","o","cir"]).every(x=>x.reviewed),"auxiliary knowledge");
         await a.loadCircuit('<cir ts="5e-6"/>',"strict");
         const [source,sw,op,cmp,behavior,label]=await a.addComponentsAsync([
             {type:"RailElm",x:64,y:64,x2:112,y2:64,parameters:{waveform:1,frequency:1000,maxVoltage:1,bias:2}},
@@ -121,7 +133,19 @@ try {
         await a.loadCircuit(roundtrip,"compatible");
         const restored=a.listComponents();
         check(restored.find(x=>x.type==="VCVSElm").parameters.expression==="3*a"&&restored.find(x=>x.type==="AnalogSwitch2Elm").parameters.inverted===true,"native XML roundtrip retains complex parameters");
-        return {first,second,count,dc:run3.measurements[0].values,ac:acMetrics,knowledge:"PASS",validation:"PASS",complexEdit:"PASS"};
+        // Switch current sign, off leakage and power from a real solved circuit.
+        await a.loadCircuit('<cir ts="5e-6"><R x="64 64 64 32" f="0" wf="0" maxv="5"/><as x="64 64 192 64" f="0" ron="10" roff="1000000" th="2.5"/><R x="128 80 128 112" f="0" wf="0" maxv="5"/><r x="192 64 192 160" f="0" r="90"/><g x="192 160 192 192" f="0"/></cir>',"strict");
+        const switchElm=a.listComponents().find(e=>e.type==="AnalogSwitchElm");
+        const switchSource=a.listComponents().find(e=>e.type==="RailElm"&&e.ports[0].x===128);
+        const swSig="I("+switchElm.id+".0)",outSig="I("+switchElm.id+".1)",ctrlSig="I("+switchElm.id+".2)",pSig="P("+switchElm.id+")";
+        const swRun=await a.simulateTransient({duration:.001,mode:"fast",start:"reset",signals:[swSig,outSig,ctrlSig,pSig],measurements:[{signal:swSig,metrics:["mean"]},{signal:outSig,metrics:["mean"]},{signal:ctrlSig,metrics:["mean"]},{signal:pSig,metrics:["mean"]}]});
+        check(swRun.targetReached,JSON.stringify(swRun));
+        const means=swRun.measurements.map(m=>m.values.mean);
+        check(Math.abs(means[0]-.05)<1e-5&&Math.abs(means[1]+.05)<1e-5&&Math.abs(means[2])<1e-10&&Math.abs(means[3]-.025)<1e-5,"switch current/power "+JSON.stringify(means));
+        a.updateComponent(switchSource.id,{maxVoltage:0});
+        const off=await a.simulateTransient({duration:.001,mode:"fast",signals:[swSig],measurements:[{signal:swSig,metrics:["mean"]}]});
+        check(off.targetReached&&Math.abs(off.measurements[0].values.mean-5/1000090)<1e-8,"off leakage");
+        return {first,second,count,dc:run3.measurements[0].values,ac:acMetrics,knowledge:"PASS",validation:"PASS",complexEdit:"PASS",preview:"PASS",switchPower:"PASS",interactive:ac.performance,fast:fastAc.performance};
     })()`);
     console.log("Agent bridge smoke PASS", result);
 } finally {

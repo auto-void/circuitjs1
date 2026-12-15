@@ -894,6 +894,8 @@ export class UIManager {
     // ---- Drawing/Display ----
 
     updateCircuit(): void {
+        const profile=this.app.agentRunProfile;
+        if(profile)profile.frames++;
         const perfmon = new PerfMonitor();
         perfmon.startContext("updateCircuit()");
 
@@ -907,13 +909,16 @@ export class UIManager {
         for (let b = 0; b < batches; b++) {
             let didAnalyze = this.app.analyzeFlag;
             if (this.app.analyzeFlag || this.app.dcAnalysisFlag) {
+                const analysisStarted=profile?performance.now():0;
                 perfmon.startContext("analyzeCircuit()");
                 this.app.sim.analyzeCircuit();
                 this.app.analyzeFlag = false;
                 perfmon.stopContext();
+                if(profile)profile.analysisMs+=performance.now()-analysisStarted;
             }
 
             if (this.app.sim.needsStamp && this.app.simRunning) {
+                const stampStarted=profile?performance.now():0;
                 perfmon.startContext("stampCircuit()");
                 try {
                     this.app.sim.preStampAndStampCircuit();
@@ -924,14 +929,19 @@ export class UIManager {
                     }
                 }
                 perfmon.stopContext();
+                if(profile)profile.analysisMs+=performance.now()-stampStarted;
             }
 
+            const scopeStarted=profile?performance.now():0;
             this.app.scopeManager.setupScopes();
+            if(profile)profile.scopeSetupMs+=performance.now()-scopeStarted;
 
             if (this.app.simRunning) {
                 if (this.app.sim.needsStamp)
                     CirSim.console("needsStamp while simRunning?");
 
+                const solverStarted=profile?performance.now():0;
+                if(profile)profile.solverBatches++;
                 perfmon.startContext("runCircuit()");
                 try {
                     this.app.sim.runCircuit(didAnalyze);
@@ -943,11 +953,21 @@ export class UIManager {
                     }
                 }
                 perfmon.stopContext();
+                if(profile)profile.solverBatchMs+=performance.now()-solverStarted;
             }
             if (!this.app.simRunning)
                 break;
         }
 
+        // Fast mode still updates scope data and public timestep hooks on every accepted step.
+        // Only intermediate canvas painting is throttled; stopped/error frames always draw.
+        if(profile?.mode==="fast"&&this.app.simRunning&&!this.app.stopMessage&&!this.app.consoleExceptionOccurred&&!this.app.savedDumpPending&&performance.now()-profile.lastPaintAt<200){
+            profile.skippedPaints++;this.lastFrameTime=Date.now();perfmon.stopContext();
+            try{this.app.jsInterface?.callUpdateHook();}catch{}
+            return;
+        }
+        const paintStarted=profile?performance.now():0;
+        if(profile){profile.paintedFrames++;profile.lastPaintAt=paintStarted;}
         // app.stopElm may be buried inside a subcircuit, so find the top-level element to highlight
         const stopHighlightElm = this.app.stopElm == null ? null : this.findHighlightElm(this.app.stopElm, this.elmList);
 
@@ -1191,6 +1211,7 @@ export class UIManager {
         try {
             this.app.jsInterface?.callUpdateHook();
         } catch (e) {}
+        if(profile)profile.paintMs+=performance.now()-paintStarted;
     }
 
     // called when updateCircuit() itself threw an exception, so drawBottomArea()

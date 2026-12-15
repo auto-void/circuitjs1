@@ -1,6 +1,6 @@
 import type { AgentEvent, AgentOptions, TokenUsage } from "./AgentRuntime";
 import {renderMarkdown,copyText,downloadText} from "./AgentRender";
-import {storeSession,readSession,forgetSession,validateSaved,report,type SavedSession,type LogEntry} from "./AgentSession";
+import {storeSession,readSession,forgetSession,validateSaved,report,type SavedSession,type SessionStatistics,type LogEntry} from "./AgentSession";
 import type { makeCircuitRuntime } from "./CircuitTools";
 type Session = Pick<ReturnType<typeof makeCircuitRuntime>, "run"|"resume"|"progress"|"cancel"|"clear"|"snapshot"|"restore"|"updateBudget">;
 type API = {configure:(options:AgentOptions)=>Session;getCircuit:()=>string;loadCircuit:(text:string)=>Promise<unknown>;dock:(width:number)=>void};
@@ -61,6 +61,7 @@ export function mountAgentPanel(api:API){
     let entries:LogEntry[]=[],saved:SavedSession|undefined,saveTimer=0,toolRunning=false;
     let width=440,activeStarted=0,accumulatedMs=0,roundStarted=0,usageRounds=0,modelMs=0;
     let tokens:TokenUsage={input:0,output:0,total:0};
+    let totalModelMs=0,completedModelRounds=0,completeHistory=true;
     function layout(open:boolean){
         const max=Math.max(280,Math.min(850,innerWidth-350));
         const w=Math.min(width,max);
@@ -77,9 +78,12 @@ export function mountAgentPanel(api:API){
     window.addEventListener("resize",()=>layout(!panel.hasAttribute("hidden")));
     function show(open:boolean){panel.hidden=!open;toggle.setAttribute("aria-expanded",String(open));layout(open);if(open){if(!checked)void refresh();prompt.focus();}}
     function options():AgentOptions{return {model:model.value.trim()||defaultModel,csrfToken,reasoningEffort:effort.value||undefined,maxRounds:Number(rounds.value),maxToolCalls:Number(calls.value),timeoutMs:Number(timeout.value)*60000,requestUsage:usage.checked,compactHistory:compact.checked};}
+    function statistics():SessionStatistics{
+        return {elapsedMs:accumulatedMs+(activeStarted?performance.now()-activeStarted:0),modelMs:totalModelMs,reportedModelMs:modelMs,completedModelRounds,reportedUsageRounds:usageRounds,usage:usageRounds?{...tokens}:null,toolMs:entries.reduce((sum,e)=>sum+(e.kind==="tool"&&Number.isFinite(e.elapsedMs)?e.elapsedMs!:0),0),completeHistory};
+    }
     function makeSaved():SavedSession{
         if(!session)throw Error("暂无会话");
-        return {version:1,runtime:session.snapshot(),circuit:api.getCircuit(),log:entries,settings:{model:model.value,effort:effort.value,rounds:rounds.value,calls:calls.value,timeout:timeout.value,usage:usage.checked,compact:compact.checked},savedAt:Date.now()};
+        return {version:1,runtime:session.snapshot(),circuit:api.getCircuit(),log:entries,settings:{model:model.value,effort:effort.value,rounds:rounds.value,calls:calls.value,timeout:timeout.value,usage:usage.checked,compact:compact.checked},savedAt:Date.now(),statistics:statistics()};
     }
     function saveNow(){
         if(!session||toolRunning)return;
@@ -92,7 +96,7 @@ export function mountAgentPanel(api:API){
         const ms=accumulatedMs+(activeStarted?performance.now()-activeStarted:0);
         const elapsed=(ms/1000).toFixed(1)+" s";
         const current=roundStarted?" · 当前轮 "+((performance.now()-roundStarted)/1000).toFixed(1)+" s":"";
-        stats.textContent="累计 "+elapsed+current+(usageRounds?" · 已报告 "+tokens.input.toLocaleString()+"/"+tokens.output.toLocaleString()+" tokens · "+usageRounds+" 轮"+(modelMs>0?" · "+(tokens.output/(modelMs/1000)).toFixed(1)+" tok/s（含推理等待）":""):" · Token 未返回");
+        stats.textContent=(completeHistory?"累计 ":"已记录（旧记录不完整） ")+elapsed+current+(usageRounds?" · 已报告 "+tokens.input.toLocaleString()+"/"+tokens.output.toLocaleString()+" tokens · "+usageRounds+" 轮"+(modelMs>0?" · "+(tokens.output/(modelMs/1000)).toFixed(1)+" tok/s（含推理等待）":""):" · Token 未返回");
     }
     window.setInterval(()=>{if(busy)drawStats();},500);
     async function copy(value:string){try{await copyText(value);storageStatus.textContent="已复制";}catch(e){storageStatus.textContent=String(e);}}
@@ -113,7 +117,9 @@ export function mountAgentPanel(api:API){
             await api.loadCircuit(s.circuit);
             model.value=s.settings.model;effort.value=s.settings.effort;rounds.value=s.settings.rounds;calls.value=s.settings.calls;timeout.value=s.settings.timeout;usage.checked=!!s.settings.usage;compact.checked=s.settings.compact!==false;
             session=api.configure(options());signature=JSON.stringify(options());session.restore(s.runtime);
-            entries=s.log;log.replaceChildren();
+            entries=s.log;
+            const t=s.statistics;accumulatedMs=t?.elapsedMs??0;totalModelMs=t?.modelMs??0;modelMs=t?.reportedModelMs??0;completedModelRounds=t?.completedModelRounds??0;usageRounds=t?.reportedUsageRounds??0;tokens=t?.usage??{input:0,output:0,total:0};completeHistory=t?.completeHistory??false;drawStats();
+            log.replaceChildren();
             for(const e of entries)drawEntry(e);
             message("系统","已恢复历史和 XML 快照；仿真动态状态已重置，模型会重新识别元件。");
             saved=undefined;restoreButton.hidden=true;status.textContent=session.progress().canResume?"已暂停 · 可继续":"会话已恢复";saveNow();
@@ -170,7 +176,7 @@ export function mountAgentPanel(api:API){
         const text=JSON.stringify(value,null,2)??"";
         return text.length>12000?text.slice(0,12000)+"\n…（界面预览截断）":text;
     }
-    reset.addEventListener("click",()=>{if(busy)return;session?.clear();session=undefined;signature="";entries=[];saved=undefined;restoreButton.hidden=true;try{forgetSession();}catch{}log.replaceChildren(element("div","已开始新对话，当前电路未清除。","agent-hint"));status.textContent="新对话";sync();});
+    reset.addEventListener("click",()=>{if(busy)return;session?.clear();session=undefined;signature="";entries=[];accumulatedMs=0;activeStarted=0;roundStarted=0;modelMs=0;totalModelMs=0;completedModelRounds=0;usageRounds=0;tokens={input:0,output:0,total:0};completeHistory=true;drawStats();saved=undefined;restoreButton.hidden=true;try{forgetSession();}catch{}log.replaceChildren(element("div","已开始新对话，当前电路未清除。","agent-hint"));status.textContent="新对话";sync();});
     cancel.addEventListener("click",()=>{session?.cancel();status.textContent="正在停止…";});
     async function execute(continuing:boolean){
         if(busy||!configured)return;
@@ -195,7 +201,7 @@ export function mountAgentPanel(api:API){
                 switch(event.type){
                     case "round": flush();roundStarted=performance.now();status.textContent="等待模型 · 第 "+event.round+" 轮";reply=undefined;break;
                     case "phase": status.textContent=event.phase==="reasoning"?"模型推理中":"模型输出中";break;
-                    case "round_end": roundStarted=0;if(event.usage){usageRounds++;tokens.input+=event.usage.input;tokens.output+=event.usage.output;tokens.total+=event.usage.total;modelMs+=event.elapsedMs;}drawStats();break;
+                    case "round_end": roundStarted=0;completedModelRounds++;totalModelMs+=event.elapsedMs;if(event.usage){usageRounds++;tokens.input+=event.usage.input;tokens.output+=event.usage.output;tokens.total+=event.usage.total;modelMs+=event.elapsedMs;}drawStats();break;
                     case "checkpoint": scheduleSave();break;
                     case "text":
                         if(!reply){if(!event.delta.trim())break;reply=message("Agent","");}

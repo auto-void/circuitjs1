@@ -1,6 +1,7 @@
 import {chromium} from "playwright";
 import {createServer} from "node:http";
 import {once} from "node:events";
+import {readFile} from "node:fs/promises";
 import {strict as assert} from "node:assert";
 import {createAgentServer} from "../server/agent-server.mjs";
 let calls=0, failure, abortObserved=false, slowStarted=false;
@@ -95,6 +96,14 @@ try{
         document.body.dispatchEvent(e);return e.defaultPrevented;
     });
     assert.equal(canvasCopy,true,"editor copy shortcut still handled without Agent selection");
+    const downloadPromise=page.waitForEvent("download");
+    await page.getByRole("button",{name:"保存会话",exact:true}).click();
+    const downloaded=await downloadPromise;
+    const exported=JSON.parse(await readFile(await downloaded.path(),"utf8"));
+    assert.equal(exported.statistics.completedModelRounds,2);
+    assert.equal(exported.statistics.reportedUsageRounds,0);
+    assert.equal(exported.statistics.usage,null);
+    assert.ok(exported.statistics.elapsedMs>0&&exported.statistics.modelMs>0&&exported.statistics.toolMs>=0);
     await page.screenshot({path:"../ci-results/agent-panel.png"});
     await page.locator("#agent-prompt").fill("cancel test");
     await page.locator("#agent-send").click();
