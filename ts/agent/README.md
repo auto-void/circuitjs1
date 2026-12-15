@@ -52,3 +52,7 @@ Transient mode defaults to interactive. Explicit `mode:"fast"` bypasses the real
 `preview_components` constructs detached reviewed components using native placement geometry and returns parameters/pins without assigning live IDs or committing circuit changes. Lazy modules may be loaded. `describe_component` also explains cir/dm/o and lists existing diode models. Scope auxiliary XML remains partially validated. Preflight errors cannot be hidden by the warning cap.
 
 Saved session JSON includes elapsed, completed model-round and tool timings, reported-token coverage and totals (null when unavailable). Old session imports keep compatibility and explicitly mark incomplete historical statistics. New conversation resets counters. Batch edits, deletion, topology query and persistent component IDs remain deferred.
+
+### Analog switch convergence correction
+
+A switch changing its open state during nonlinear iteration must invalidate the previous solution. Both SPST and SPDT switches now mark the solver unconverged on state changes, preventing acceptance of voltages from the previous conductance. The SPST cold-start and off-transition regression checks mean and extrema without discarding the first sample. This is a native solver correctness fix, applied in both run modes; it may change switching-edge behavior compared with older versions.

@@ -138,13 +138,14 @@ try {
         const switchElm=a.listComponents().find(e=>e.type==="AnalogSwitchElm");
         const switchSource=a.listComponents().find(e=>e.type==="RailElm"&&e.ports[0].x===128);
         const swSig="I("+switchElm.id+".0)",outSig="I("+switchElm.id+".1)",ctrlSig="I("+switchElm.id+".2)",pSig="P("+switchElm.id+")";
-        const swRun=await a.simulateTransient({duration:.001,mode:"fast",start:"reset",signals:[swSig,outSig,ctrlSig,pSig],measurements:[{signal:swSig,metrics:["mean"]},{signal:outSig,metrics:["mean"]},{signal:ctrlSig,metrics:["mean"]},{signal:pSig,metrics:["mean"]}]});
+        const swRun=await a.simulateTransient({duration:.001,mode:"fast",start:"reset",signals:[swSig,outSig,ctrlSig,pSig],measurements:[{signal:swSig,metrics:["mean","min","max"]},{signal:outSig,metrics:["mean"]},{signal:ctrlSig,metrics:["mean"]},{signal:pSig,metrics:["mean","min","max"]}]});
         check(swRun.targetReached,JSON.stringify(swRun));
         const means=swRun.measurements.map(m=>m.values.mean);
         check(Math.abs(means[0]-.05)<1e-5&&Math.abs(means[1]+.05)<1e-5&&Math.abs(means[2])<1e-10&&Math.abs(means[3]-.025)<1e-5,"switch current/power "+JSON.stringify(means));
+        check(Math.abs(swRun.measurements[0].values.min-.05)<1e-5&&Math.abs(swRun.measurements[0].values.max-.05)<1e-5&&Math.abs(swRun.measurements[3].values.max-.025)<1e-5,"no inconsistent accepted cold-start sample");
         a.updateComponent(switchSource.id,{maxVoltage:0});
-        const off=await a.simulateTransient({duration:.001,mode:"fast",signals:[swSig],measurements:[{signal:swSig,metrics:["mean"]}]});
-        check(off.targetReached&&Math.abs(off.measurements[0].values.mean-5/1000090)<1e-8,"off leakage");
+        const off=await a.simulateTransient({duration:.001,mode:"fast",signals:[swSig],measurements:[{signal:swSig,metrics:["mean","min","max"]}]});
+        check(off.targetReached&&["mean","min","max"].every(k=>Math.abs(off.measurements[0].values[k]-5/1000090)<1e-8),"off leakage and transition "+JSON.stringify(off.measurements));
         return {first,second,count,dc:run3.measurements[0].values,ac:acMetrics,knowledge:"PASS",validation:"PASS",complexEdit:"PASS",preview:"PASS",switchPower:"PASS",interactive:ac.performance,fast:fastAc.performance};
     })()`);
     console.log("Agent bridge smoke PASS", result);

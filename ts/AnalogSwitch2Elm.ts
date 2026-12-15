@@ -120,9 +120,13 @@ export class AnalogSwitch2Elm extends AnalogSwitchElm {
     }
 
     doStep(): void {
+        const wasOpen = this.open;
         this.open = this.nodes[3].v < this.threshold;
         if (this.hasFlag(this.FLAG_INVERT))
             this.open = !this.open;
+        // Do not accept voltages solved for the previously selected throw.
+        if (this.open !== wasOpen)
+            CircuitElm.sim.converged = false;
         if (this.open) {
             CircuitElm.sim.stampResistor(this.nodes[0], this.nodes[2], this.r_on);
             if (!this.needsPulldown())

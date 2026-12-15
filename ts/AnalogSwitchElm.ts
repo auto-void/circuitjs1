@@ -164,9 +164,14 @@ export class AnalogSwitchElm extends CircuitElm {
 
     doStep(): void {
         const sim = SimulationManager.theSim;
+        const wasOpen = this.open;
         this.open = (this.nodes[2].v < this.threshold);
         if (this.hasFlag(this.FLAG_INVERT))
             this.open = !this.open;
+        // A changed switch conductance invalidates the preceding solved voltages.
+        // Force another nonlinear solve before accepting this time step.
+        if (this.open !== wasOpen)
+            sim.converged = false;
         if (!(this.needsPulldown() && this.open)) {
             this.resistance = this.open ? this.r_off : this.r_on;
             sim.stampResistor(this.nodes[0], this.nodes[1], this.resistance);
