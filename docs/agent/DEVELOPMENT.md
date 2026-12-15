@@ -31,7 +31,7 @@ npx tsx scripts/test-agent-bridge.ts
 npx tsx scripts/test-agent-runtime.ts
 node scripts/test-agent-app.mjs
 python3 ../packaging/fnos/build_fpk.py --out ../release
-node scripts/test-agent-fpk.mjs ../release/CircuitJSAgent_0.1.9_x86.fpk
+node scripts/test-agent-fpk.mjs ../release/CircuitJSAgent_0.2.0_x86.fpk
 ~~~
 
 最后文件名按实际版本调整。AgentRuntime.test.ts、AgentWaveform.test.ts 覆盖协议/采样统计等；browser bridge 覆盖原生电路编辑、真实求解、采集、schema、模式一致性、switch、preview、续算；runtime browser 测多轮；test-agent-app 使用真实本地代理和 mock upstream，覆盖 SSE/非流 JSON、CSRF、上下文续跑、取消、导出；test-agent-fpk 验证实际包的结构和模拟 fnOS gateway。常规 UI tests 可用 npm run test:ui，未声明全部在 baseline workflow 执行。CI 文件 .github/workflows/agent-baseline.yml 是准确命令源。
@@ -58,6 +58,6 @@ node scripts/test-agent-fpk.mjs ../release/CircuitJSAgent_0.1.9_x86.fpk
 
 ## 发布
 
-workflow 在 agent-dev push 和手动触发时运行；concurrency 取消同分支旧运行；完整 CI 成功才构建/上传 FPK 并创建 agent-v<version> prerelease。已有 tag/release 不覆盖。真正发布新版本需同步 builder VERSION 与 workflow FPK 路径，README 版本示例同步。发布后确认 tag 的源码 SHA、CI job、实际 asset URL/名称/大小。用户更新前导出当前电路/会话，安装后刷新。fnOS >=1.1.31、nodejs_v22；内层 app.tgz 校验，Unix socket 生命周期/TERM/KILL；模拟 gateway 不能替代实际 NAS 验证。
+workflow 在 agent-dev push 和手动触发时运行；concurrency 取消同分支旧运行；完整 CI 成功才构建/上传 FPK 并创建 agent-v<version> prerelease。已有 tag/release 不覆盖。真正发布新版本需更新 builder VERSION 与 README 版本示例；workflow 自动选择唯一 FPK 并核对 manifest/文件名版本，读取 docs/agent/releases/v<version>.md 作为发行说明（如存在）。发布后确认 tag 的源码 SHA、CI job、实际 asset URL/名称/大小。用户更新前导出当前电路/会话，安装后刷新。fnOS >=1.1.31、nodejs_v22；内层 app.tgz 校验，Unix socket 生命周期/TERM/KILL；模拟 gateway 不能替代实际 NAS 验证。
 
 只修改文档时不改版本、不声称新发行。当前 workflow 可能重跑整套检查并发现旧 release 已存在。只报告已核实结果。开发环境没有 npm 网络时可使用 GitHub CI 验证；不能把提交成功说成测试成功。

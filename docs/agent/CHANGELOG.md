@@ -82,3 +82,10 @@
 Engineering foundation slice 5 — acceptance candidate, pending CI. Shared source-reviewed schema adds CurrentElm (cu A, mv compliance V; 0 unlimited), InverterElm (sl native V/ns), LogicOutputElm (th, optional pulldown) and six gate families And/Nand/Or/Nor/Xor/Xnor (in 1..8 creation-only, hi V, pd s, Schmitt flag). Dynamic gate pin allocation uses native allocNodes/setupVolts rather than ChipElm.setupPins. Creation uses 5 V/plain inputs unless specified. Current compliance and gate timing/high-voltage are excluded from direct batch numeric writes pending state adapters. Gate multipin current/power not reviewed; static coverage is external scalar connectivity, not full ERC. Added real digital truth values for two input combinations, three-input gate, current-source solve, cancellation and native editor Ctrl+A/C/V/Z/Y identity regression. Complex transistor/model families, sequential chips, ADC/DAC, nested/bus and full solver checkpoint remain deferred. Version remains 0.1.9 until candidate CI passes and separate release commit is made.
 
 - CI [#29](https://github.com/auto-void/circuitjs1/actions/runs/49616669790) failed at TypeScript build: TS7018 on the gate descriptor pins array; TS2339/TS2698 on untyped Playwright string evaluation results. Explicit [string, Spec] callback return and runtime-validated EditorIdentity/EditorIdentity[] decode at browser boundary; keep all assertions and strict compiler settings. Functional tests were skipped in #29. New CI required.
+
+
+- [CI #30](https://github.com/auto-void/circuitjs1/actions/runs/49617072500) at d53e40f: all acceptance tests passed, 263 unit passed / 2 skipped, 11 native smoke, digitalGates/currentSource/cancelledPatch/editorCopyUndoRedo PASS, runtime/proxy/FPK all passed.
+
+## v0.2.0 release commit (publication pending)
+
+- Bump fnOS package VERSION to 0.2.0; CI selects exactly one package and checks manifest/filename version equality. Release notes file used by the existing CI-gated immutable prerelease mechanism. No solver or agent functional change from d53e40f. Prior v0.1.9 release unchanged. Verify new run and release asset before reporting publication.

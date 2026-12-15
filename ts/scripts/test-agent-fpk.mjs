@@ -55,6 +55,9 @@ try{
     execFileSync("tar",["-xzf",packageFile,"-C",pkg]);
     const manifest=readFileSync(path.join(pkg,"manifest"),"utf8");
     assert.match(manifest,/appname\s*=\s*CircuitJSAgent/);
+    const filenameVersion=/^CircuitJSAgent_(\d+\.\d+\.\d+)_x86\.fpk$/.exec(path.basename(packageFile));
+    assert.ok(filenameVersion,"FPK filename must carry semver");
+    assert.equal(/^version\s*=\s*(\S+)\s*$/m.exec(manifest)?.[1],filenameVersion[1],"FPK manifest version must match filename");
     assert.match(manifest,/install_dep_apps\s*=\s*nodejs_v22/);
     const inner=readFileSync(path.join(pkg,"app.tgz"));
     assert.deepEqual([...inner.subarray(0,3)],[0x1f,0x8b,0x08],"app.tgz must be gzip");
