@@ -65,3 +65,8 @@ Fast transient runs own their solver batches and cooperatively yield through Mes
 The existing context compaction checkbox now also archives selected old large circuit snapshots, lists, previews, waveforms and superseded XML arguments in transmitted context, retaining exact originals in the runtime/session. Tool ordering, IDs, assistant reasoning, user instructions, measurement results and errors are retained. Recent messages and latest per-tool successful snapshot stay available. read_history retrieves paginated original message JSON by zero-based archive index, without replay. Disable compaction for exact original context. No claim of a fixed token reduction.
 
 Explicit top-level diode model references (d/z/LED) are checked against global model names and preceding dm definitions during preflight, including compatible mode. Current local registry entries cannot satisfy a replacement import unless defined in the new XML. Other model families/nested references remain outside this check. Batch editing and testbench automation remain deferred.
+
+
+## Developer continuity
+
+For architecture, roadmap, benchmark evidence, development/testing and handoff, start at [AGENTS.md](../../AGENTS.md) and [HANDOFF.md](../../docs/agent/HANDOFF.md). Historical sections above describe their original version; the current limitations are tracked in the roadmap and handoff.

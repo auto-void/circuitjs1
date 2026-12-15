@@ -1,0 +1,36 @@
+# Agent 版本历史
+
+历史以 Git commit 和 Release 记录为依据。基线截至 2026-12-16（北京时间）。[Releases](https://github.com/auto-void/circuitjs1/releases)；[Actions](https://github.com/auto-void/circuitjs1/actions)。早期阶段未查到独立 Release 的版本不伪造 tag 或 CI 编号。
+
+| 已核实版本 | 源码提交 | 关键变化、原因与限制 |
+|---|---|---|
+| 早期 0.1.0–0.1.3 开发阶段 | cdc3d11 → f3039f7（下列提交索引） | 独立 TS 基线、原生 bridge、SSE 多轮、同源代理/UI、fnOS 包与登录、设置变更后继续。早期版本与具体提交的逐版映射未确认。 |
+| [0.1.4](https://github.com/auto-void/circuitjs1/releases/tag/agent-v0.1.4) | 099489166f67879c2938439b9336dcbf1e2caa92 | docked Markdown 工作台、会话恢复、统计与 raw FPK 发布；XML 恢复不是动态 solver checkpoint。 |
+| [0.1.5](https://github.com/auto-void/circuitjs1/releases/tag/agent-v0.1.5) | f9d47a34b7b7deb9fe6c1609840a31cf075623c4 | 对话选中文本 Ctrl+C 恢复原生复制，避免编辑器拦截。 |
+| [0.1.6](https://github.com/auto-void/circuitjs1/releases/tag/agent-v0.1.6) | 2425a9d8807bf5072975b874fdc4a465988a55ee | 9bd19a9 引入 accepted-step capture、measure/get_waveform、read_signals、reset；修复浏览器测试重名。CI [#16](https://github.com/auto-void/circuitjs1/actions/runs/49564357689)。 |
+| [0.1.7](https://github.com/auto-void/circuitjs1/releases/tag/agent-v0.1.7) | b2a76ed7278daa28730abdfe2eafa88a4be48d06 | 707932e 增加源审查元件知识、XML schema preflight、复杂结构化编辑及表达式文档；修复 projected record 类型。CI [#18](https://github.com/auto-void/circuitjs1/actions/runs/49572757289)。仍非通用电气校验。 |
+| [0.1.8](https://github.com/auto-void/circuitjs1/releases/tag/agent-v0.1.8) | 244fa1d3fc9af391755d6ad045d89881ebc789c3 | a2e014e 增加 fast、performance、pin current/power、detached preview、会话统计和 warning cap 修复；CI #19 暴露开关首样本不一致；244fa1d 修复 SPST/SPDT nonlinear convergence，CI [#20](https://github.com/auto-void/circuitjs1/actions/runs/49582106298) 通过。可能影响旧开关边沿结果，未改测量容差。 |
+| [0.1.9](https://github.com/auto-void/circuitjs1/releases/tag/agent-v0.1.9) | 047cb1f36f8ee06ca227b9ead762967d0d909488 | fast 使用 MessageChannel，visibility/deadline/续算诊断；可逆旧上下文归档和 read_history；显式二极管 model reference preflight。CI [#21](https://github.com/auto-void/circuitjs1/actions/runs/49593800708) 全部通过；真实长期后台稳定性未验证。 |
+
+## 早期提交索引（按时间由早到晚）
+
+| 提交 | 意义 |
+|---|---|
+| cdc3d119 | 隔离 TS simulator baseline |
+| 42c4ec02 / 7f7404d9 | native bridge、分压器 smoke、纯 JS browser evaluate |
+| 8a56a405 / 49909d4f | streaming 多轮、工具集成、global fetch receiver |
+| dc4c8edc / 4c6d94c6 | CPA 同源代理、交互 panel、hidden 属性 |
+| bbfdf347 / 32203878 | 独立 fnOS 包及 Unix gateway、double gzip |
+| 2efa9f7a / 90d2acae | startup circuit readiness、Host 重写兼容 CSRF |
+| f3039f78 | 配置更新保留对话、预算边界 resume |
+
+## 重要技术决策
+
+- 2026-12-15/16：原生 accepted-step measurement 替代模型自制峰值保持和频率计数器；工具验证必须基于真实数据。
+- 模拟开关错误通过 200 个样本中一次 0.499955 A 错误首样本反推：平均 0.052249775 A，功耗 0.03737275 W，与 CI 失败一致（正常 0.05 A、0.025 W）。修复 convergence 而非丢弃样本。SPDT 动态测试继续补足。
+- UI fast 从 speed throttle bypass 演进为 MessageChannel 批次；不等于 Worker 或完全 headless。真实暂停不可在 JS 停止时强制结束。
+- 历史归档可逆且保留完整 session；现有按工具类型/字符长度启发式是阶段性方案，长期采用状态化上下文与语义覆盖。
+- 二极管 model preflight 非单独禁止 1N5817，但仍是家族特例。后续统一 ModelRegistry 声明式引用校验。
+- 按工程基础/实验平台/高级设计三个阶段连续开发，不再为每个小功能反复让用户运行长 Buck 实测。详细阶段和验收见 ROADMAP。
+
+本次开发文档整理不修改程序版本。

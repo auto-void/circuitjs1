@@ -1,0 +1,45 @@
+# 当前开发交接
+
+更新：2026-12-16（北京时间）。当前可验证软件基线是 agent-v0.1.9 / 047cb1f36f8ee06ca227b9ead762967d0d909488，[CI #21](https://github.com/auto-void/circuitjs1/actions/runs/49593800708) 完整通过并发布 [FPK](https://github.com/auto-void/circuitjs1/releases/download/agent-v0.1.9/CircuitJSAgent_0.1.9_x86.fpk)（2021564 bytes）。本文件随文档提交，软件基线 SHA 不等同于分支最新文档 SHA。后续接手前检查实际 head、CI 与 Releases。
+
+## 已完成、可信证据
+
+- 已有可在 fnOS 运行的同源 CPA 代理与 Agent 工作台、SSE/JSON、多轮调用、限额/继续/取消、会话导入导出及 usage/time 统计。
+- 原生采样、测量、compact signals、部分多端电流/功率、元件知识、结构化编辑、XML preflight、detached preview。
+- 0.1.8 SPST/SPDT convergence 修复；0.1.9 cooperative fast、可见性/调度诊断、partial continuation metadata、旧上下文归档及 diode refs。
+- 用户真实 0.1.9 前台为主 Buck：7/7 run complete、1,740,001 accepted steps、28.086 s 求解墙钟、35 模型轮/34 调用、总 730.569 s、706908/31386 input/output tokens。原始会话导出由用户保留，脱敏摘要见 BENCHMARKS。0.1.8 后台结果不同，不可直接归因版本。
+
+## 下一步：v0.2.x 工程基础（尚未开始编码）
+
+优先处理共享基础，避免零散地添加 Buck 专用功能。按照 ROADMAP P0-03/04/05/06/10、P1-11/14/18，先设计并审查原生数据映射、revision、身份持久化方案，再实现通用 registry/IR、build/patch、拓扑与模型校验、design snapshot/diff。完成一个一致的最小 vertical slice 后扩展元件/模型族。不要强制逐小版本人工实测；使用 CI 和多领域夹具批量验收。
+
+具体入口：
+1. AgentComponentKnowledge.ts 与 ModelRegistry.ts、原生 loader/serializers：把分散规则变为通用能力 schema，研究每类 model family 的定义及作用域。
+2. AgentCircuitAPI.ts、CirSim.ts 原生 undo/load/edit/geometry：身份、revision、原子 patch、布局/连接及明确动态状态影响；验证 UI 修改与 Agent 修改同步。
+3. CircuitTools.ts：统一工具协议（参数/错误/能力覆盖），保持旧 API 兼容及弃用说明。
+4. tests：原生真实求解，RLC/模拟/数字/行为/混合信号，多模型家族、非法操作、撤销、往返、并发 revision、取消、未改变 uid；不得只用 Buck 作为验收。
+5. 然后进入 v0.3.x 声明式实验与任务状态化上下文；复用基础设施，减少 34 次工具调用及模型耗时；v0.4.x+ 高级分析见 ROADMAP。
+
+## 技术债、风险及未验证事项
+
+| 事项 | 状态及处理 |
+|---|---|
+| 模型校验特例 | d/z/LED mo 检查已有效但不通用；重构为 registry-driven reference validation，检查嵌套/作用域/顺序。 |
+| 历史压缩语义 | 最新同类工具结果可能仅查询子集，不能等价替代完整旧结果；可逆索引保留，未来按数据覆盖与任务依赖归档。 |
+| 稳定 ID/版本 | WeakMap id 完整导入即失效；尚无持久 uid/ref/revision，批量 patch 依赖此。 |
+| 事务和状态 | 单项编辑和 load 回滚非通用事务；XML 不是 solver state，取消不回滚已经执行操作。 |
+| 波形存储 | 最近 3 run、当前页、32 MiB/run；无持久化与自动跨 run 拼接。 |
+| 快速调度 | MessageChannel 不保证后台冻结可运行，需同电路同版本前后台对照；单非线性步可能超过批次预算。 |
+| SPDT | 修复两类开关；SPST 动态电流/power 回归通过，更全面 SPDT 切换及下拉测试待补。 |
+| 组件知识 | 仅 curated coverage，未知元件、辅助 schema、模型族及复杂 pin/内部功率仍需补。 |
+| 工程测量 | 无自动 testbench/sweep/优化/FFT/AC/loop/PSS；不能把普通瞬态稳态判断冒充控制环路裕度。 |
+| 代理兼容 | mock CPA 和模拟 fnOS gateway 通过，真实后端模型名称解析、usage、网络错误及实际 NAS 仍可能有差异。 |
+| 性能统计 | modelMs 是含请求/推理等待时间；没有精确 per-round cached token 成本，actual default model 未导出。 |
+
+## 已决定不做的捷径
+
+不写型号黑名单或 Buck 专用测试逻辑；不忽略错误样本、不篡改容差、不编造模型语义；不在现阶段仓促迁移 Web Worker 或重复实现内核；不把文本压缩误称语义任务状态；不把示例阈值当用户要求；不覆盖旧 release；不把源文档中的建议误写为已实现。所有新技术决策留在 CHANGELOG/ARCHITECTURE，进度维护 ROADMAP。
+
+## 接手检查表
+
+阅读 AGENTS.md、ROADMAP、ARCHITECTURE、DEVELOPMENT；核实当前 SHA 和真实测试状态；选择一个相互依赖的阶段目标；按验收标准实现、测试并记录。仓库文档是持久开发记忆，不依赖任何特定聊天历史。保留用户私有会话在本地，公开材料用脱敏夹具与测量摘要。没有完成的工作不做异步交付承诺。
