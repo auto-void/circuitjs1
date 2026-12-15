@@ -42,6 +42,8 @@ jobs:
           npm run test:app -- --dist --out=../ci-results/screenshots abs-cccs.txt abs-ccvs.txt abs-vccs.txt abs-vcvs.txt analogmux.txt capac.txt fullrect-sc.txt lrc.txt lrcswitch.txt ota-vca.txt td4.txt 2>&1 | tee ../ci-results/smoke.log
       - name: Agent native bridge smoke test
         run: npx tsx scripts/test-agent-bridge.ts
+      - name: Agent multi-round integration test
+        run: npx tsx scripts/test-agent-runtime.ts
       - name: Upload diagnostics
         if: always()
         uses: actions/upload-artifact@v4
