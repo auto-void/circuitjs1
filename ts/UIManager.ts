@@ -717,8 +717,14 @@ export class UIManager {
 
     // ---- Canvas/Layout ----
 
+    private agentDockWidth=0;
+    setAgentDockWidth(width:number):void {
+        const value=Math.max(0,Math.round(width));if(value===this.agentDockWidth)return;
+        this.agentDockWidth=value;this.layoutPanel.style.right=value+"px";
+        this.lastResizeTime=Date.now();this.setCanvasSize();this.repaint();
+    }
     checkCanvasSize(): void {
-        let expectedWidth  = window.innerWidth;
+        let expectedWidth  = window.innerWidth-this.agentDockWidth;
         let expectedHeight = window.innerHeight;
         expectedHeight -= (this.hideMenu ? 0 : UIManager.MENUBARHEIGHT);
         if (!this.app.isMobile(this.sidePanelCheckboxLabel))
@@ -733,7 +739,7 @@ export class UIManager {
     }
 
     setCanvasSize(): void {
-        let width  = window.innerWidth;
+        let width  = window.innerWidth-this.agentDockWidth;
         let height = window.innerHeight;
         height -= (this.hideMenu ? 0 : UIManager.MENUBARHEIGHT);
 

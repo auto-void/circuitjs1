@@ -13,7 +13,7 @@ import zlib
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 NAME = "CircuitJSAgent"
-VERSION = "0.1.3"
+VERSION = "0.1.4"
 PREFIX = "/app/" + NAME
 
 def write_text(root, rel, value, executable=False):

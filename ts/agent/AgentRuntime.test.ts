@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { AgentRuntime, type AgentEvent, type ToolDefinition } from "./AgentRuntime";
+import { AgentRuntime, compactMessages, validateSnapshot, type Message, type AgentEvent, type ToolDefinition } from "./AgentRuntime";
 
 const tools:ToolDefinition[]=[{type:"function",function:{name:"probe",description:"probe",parameters:{type:"object"}}}];
 const response=(deltas:unknown[])=>new Response(deltas.map(d=>"data: "+JSON.stringify(d)+"\r\n\r\n").join("")+"data: [DONE]\r\n\r\n",{headers:{"content-type":"text/event-stream"}});
@@ -134,5 +134,43 @@ describe("Agent runtime",()=>{
         expect(seen[2].messages).toEqual(seen[1].messages);
         expect(count).toBe(0);
         r.clear();expect(r.progress()).toEqual({canResume:false,totalRounds:0,totalCalls:0,pendingCalls:0});
+    });
+    it("reports login expiration instead of a JSON parse failure",async()=>{
+        const runtime=new AgentRuntime({model:"mock"},tools,()=>null,async()=>new Response("invalid token"));
+        const result=await runtime.run("test");
+        expect(result.text).toContain("飞牛登录令牌已失效");
+        expect(runtime.progress().canResume).toBe(true);
+    });
+    it("restores a pending session without replaying obsolete tool IDs",async()=>{
+        let n=0;
+        const r=new AgentRuntime({model:"mock",maxToolCalls:1},tools,()=>++n,async()=>response([chunk({tool_calls:[{index:0,id:"a",function:{name:"probe",arguments:"{}"}},{index:1,id:"b",function:{name:"probe",arguments:"{}"}}]}),chunk({},"tool_calls")]));
+        await r.run("task");
+        const s=validateSnapshot(r.snapshot());
+        const restored=new AgentRuntime({model:"mock"},tools,()=>++n,async(_url,init)=>{
+            const body=JSON.parse(String(init!.body));
+            expect(body.messages.slice(-3).map((m:any)=>m.role)).toEqual(["tool","tool","user"]);
+            expect(body.messages.at(-1).content).toContain("Old component IDs");
+            return response([chunk({content:"done"}),chunk({},"stop")]);
+        });
+        restored.restore(s);
+        expect(await restored.resume()).toMatchObject({status:"complete"});
+        expect(n).toBe(0);
+    });
+    it("compacts only identical old read results and retains original history",()=>{
+        const value="x".repeat(600);
+        const h:Message[]=[{role:"assistant",content:null,tool_calls:[{id:"a",type:"function",function:{name:"get_circuit",arguments:"{}"}}]},{role:"tool",tool_call_id:"a",content:value},{role:"assistant",content:null,tool_calls:[{id:"b",type:"function",function:{name:"get_circuit",arguments:"{}"}}]},{role:"tool",tool_call_id:"b",content:value}];
+        expect(JSON.parse(compactMessages(h,2)[1].content!).duplicate_of).toBe("b");
+        expect(h[1].content).toBe(value);
+        expect(compactMessages(h,2)[3].content).toBe(value);
+    });
+    it("accepts reported usage and updates execution budget while active",async()=>{
+        let n=0;const events:AgentEvent[]=[];
+        const r=new AgentRuntime({model:"mock",maxRounds:1,requestUsage:true},tools,()=>null,async(_url,init)=>{
+            expect(JSON.parse(String(init!.body)).stream_options.include_usage).toBe(true);
+            if(++n===1)return response([chunk({tool_calls:[{id:"a",function:{name:"probe",arguments:"{}"}}]}),chunk({},"tool_calls"),{choices:[],usage:{prompt_tokens:10,completion_tokens:4,total_tokens:14}}]);
+            return response([chunk({content:"done"}),chunk({},"stop")]);
+        });
+        expect(await r.run("task",e=>{events.push(e);if(e.type==="round")r.updateBudget(2,3);})).toMatchObject({status:"complete",rounds:2});
+        expect(events.find(e=>e.type==="round_end")).toMatchObject({usage:{input:10,output:4,total:14}});
     });
 });

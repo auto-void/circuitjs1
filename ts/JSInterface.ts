@@ -89,7 +89,7 @@ export class JSInterface {
             agent: {...api, configure: (config: AgentOptions) => {
                 if (runtime) runtime.updateConfig(normalizeCircuitOptions(config));
                 else runtime = makeCircuitRuntime(api,config);
-                return {run:runtime.run.bind(runtime),resume:runtime.resume.bind(runtime),progress:runtime.progress.bind(runtime),cancel:runtime.cancel.bind(runtime),clear:runtime.clear.bind(runtime)};
+                return {run:runtime.run.bind(runtime),resume:runtime.resume.bind(runtime),progress:runtime.progress.bind(runtime),cancel:runtime.cancel.bind(runtime),clear:runtime.clear.bind(runtime),snapshot:runtime.snapshot.bind(runtime),restore:runtime.restore.bind(runtime),updateBudget:runtime.updateBudget.bind(runtime)};
             }},
             setSimRunning:  (run: boolean) => that.setSimRunning(run),
             getTime:        () => that.getTime(),
@@ -109,7 +109,7 @@ export class JSInterface {
             measureFrequency: (values: ArrayLike<number>, times?: ArrayLike<number> | number) => measureFrequency(values, times),
         };
         if (new URLSearchParams(location.search).get("headless") !== "1")
-            mountAgentPanel((window as any).CircuitJS1.agent);
+            mountAgentPanel({...((window as any).CircuitJS1.agent),dock:(width:number)=>this.app.ui.setAgentDockWidth(width)});
         const hook = (window as any).oncircuitjsloaded;
         if (hook)
             hook((window as any).CircuitJS1);

@@ -35,7 +35,7 @@ const upstream=createServer(async(req,res)=>{
             assert.equal(body.messages.find(m=>m.role==="user").content,"Inspect current circuit");
             assert.equal(JSON.parse(last.content).ok,true);
             res.writeHead(200,{"Content-Type":"application/json"});
-            res.end(JSON.stringify({choices:[{message:{role:"assistant",content:"Proxy and tool verified"},finish_reason:"stop"}]}));
+            res.end(JSON.stringify({choices:[{message:{role:"assistant",content:"Proxy and tool verified\n\n## Measurement\n\n| A | B |\n|---|---|\n| 1 | 2 |\n\n**Result** \\(V=IR\\)\n\n<script>window.agentInjected=true</script>"},finish_reason:"stop"}]}));
         }
     }catch(e){failure=e;res.writeHead(500);res.end("mock assertion failed");}
 });
@@ -64,6 +64,12 @@ try{
     await page.locator("#agent-rounds").fill("5");
     await page.locator("#agent-resume").click();
     await page.getByText("Proxy and tool verified",{exact:true}).waitFor({timeout:20000});
+    await page.locator(".agent-markdown table").waitFor();
+    await page.locator(".agent-markdown .katex").waitFor();
+    assert.equal(await page.evaluate(()=>Boolean(window.agentInjected)),false);
+    assert.equal(await page.locator(".agent-markdown script").count(),0);
+    assert.ok(await page.locator(".agent-message-head button").count()>0);
+    assert.ok(await page.evaluate(()=>document.querySelector(".layoutPanel").getBoundingClientRect().width<innerWidth-200));
     await page.waitForFunction(()=>document.querySelector("#agent-status").textContent.includes("已完成"));
     assert.equal(calls,2);
     assert.match(await page.locator("#agent-status").textContent(),/2 轮 · 1 次工具/);
@@ -76,6 +82,7 @@ try{
     await page.waitForFunction(()=>document.querySelector("#agent-status").textContent.includes("已停止"));
     for(let i=0;i<100&&!abortObserved;i++)await new Promise(r=>setTimeout(r,50));
     assert.ok(abortObserved,"cancellation reached upstream");
+    assert.ok(await page.evaluate(()=>sessionStorage.getItem("CircuitJSAgent.session.v1")?.length>0));
     if(failure)throw failure;
     console.log("Agent app proxy + UI PASS: SSE, tool roundtrip, preserved context after changing limits, JSON fallback, server-only key, cancellation");
 }finally{

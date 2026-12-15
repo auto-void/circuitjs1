@@ -1372,3 +1372,30 @@ html.sidebarCollapsed .sidebarResizer:not(.dragging) {
 .agent-composer textarea { display:block; resize:vertical; width:100%; min-height:64px; max-height:180px; }
 .agent-controls { display:flex; justify-content:flex-end; gap:8px; margin-top:8px; }
 .agent-controls #agent-reset { margin-right:auto; }
+
+/* Docked Agent workbench */
+.agent-panel { top:6px; right:6px; bottom:6px; overflow:visible; }
+.agent-panel[hidden],.agent-panel button[hidden]{display:none}
+.agent-header,.agent-actions,.agent-stats,.agent-storage{flex-shrink:0}
+.agent-actions{display:flex;flex-wrap:wrap;gap:5px;padding:7px 10px;border-bottom:1px solid var(--border)}
+.agent-actions button{font-size:11px;padding:4px 7px}
+.agent-storage,.agent-stats{font-size:11px;color:var(--text-muted);padding:5px 12px;overflow-wrap:anywhere}
+.agent-resizer{position:absolute;left:-6px;top:0;bottom:0;width:12px;cursor:ew-resize;touch-action:none}
+.agent-message-head{display:flex;align-items:center;justify-content:space-between;gap:6px;margin-bottom:6px}
+.agent-message-head button{font-size:11px;padding:3px 7px}
+.agent-markdown{white-space:normal;overflow-wrap:anywhere;line-height:1.65;font-size:13px}
+.agent-markdown p{margin:0 0 .7em}
+.agent-markdown h1,.agent-markdown h2,.agent-markdown h3,.agent-markdown h4{margin:.9em 0 .45em;line-height:1.4;font-weight:650}
+.agent-markdown h1{font-size:18px}.agent-markdown h2{font-size:16px}.agent-markdown h3,.agent-markdown h4{font-size:14px}
+.agent-markdown strong{display:inline;font-size:inherit;margin:0}
+.agent-markdown ul,.agent-markdown ol{padding-left:1.5em;margin:.4em 0 .8em}
+.agent-markdown table{display:block;overflow-x:auto;border-collapse:collapse;max-width:100%;margin:.7em 0}
+.agent-markdown td,.agent-markdown th{padding:5px 8px;border:1px solid var(--border);vertical-align:top;text-align:left}
+.agent-markdown th{background:var(--surface-raised);font-weight:650}
+.agent-markdown pre,.agent-math{overflow-x:auto;max-width:100%;padding:6px 0}
+.agent-markdown pre{background:var(--surface);border-radius:5px;padding:8px;white-space:pre}
+.agent-markdown code{font:12px ui-monospace,monospace}
+.agent-markdown blockquote{border-left:2px solid var(--border-strong);padding-left:10px;margin:8px 0;color:var(--text-muted)}
+.agent-controls{flex-wrap:wrap}
+.agent-field input[type=checkbox]{width:auto}
+@media(max-width:849px){.agent-panel{bottom:62px}.agent-resizer{display:none}}

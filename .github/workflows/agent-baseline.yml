@@ -6,7 +6,7 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: read
+  contents: write
 
 concurrency:
   group: agent-baseline-${{ github.ref }}
@@ -49,7 +49,7 @@ jobs:
       - name: Build fnOS FPK
         run: python3 ../packaging/fnos/build_fpk.py --out ../release
       - name: Validate packaged application and gateway
-        run: node scripts/test-agent-fpk.mjs ../release/CircuitJSAgent_0.1.3_x86.fpk
+        run: node scripts/test-agent-fpk.mjs ../release/CircuitJSAgent_0.1.4_x86.fpk
       - name: Upload fnOS Alpha FPK
         if: success()
         uses: actions/upload-artifact@v4
@@ -57,6 +57,21 @@ jobs:
           name: CircuitJSAgent-fnOS-alpha
           path: release/*.fpk
           if-no-files-found: error
+      - name: Publish tested FPK release
+        if: success() && github.ref == 'refs/heads/agent-dev'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        working-directory: .
+        run: |
+          fpk="$(find release -maxdepth 1 -name '*.fpk' -type f)"
+          version="$(basename "$fpk" | cut -d_ -f2)"
+          tag="agent-v$version"
+          # A release is immutable by convention. Do not overwrite a previous version.
+          if gh release view "$tag" >/dev/null 2>&1; then
+            echo "Release $tag already exists; use a new version for new builds."
+          else
+            gh release create "$tag" "$fpk" --target "$GITHUB_SHA" --title "CircuitJS Agent v$version (Alpha)" --prerelease --notes "CI-validated fnOS alpha. Actual NAS behavior may differ from the simulated gateway. Source: $GITHUB_SHA"
+          fi
       - name: Upload diagnostics
         if: always()
         uses: actions/upload-artifact@v4

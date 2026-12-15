@@ -5,15 +5,62 @@ export type ToolDefinition = {
     function: {name: string; description: string; parameters: object};
 };
 export type ToolCall = {id: string; type: "function"; function: {name: string; arguments: string}};
-type Message = {role: "system" | "user" | "assistant" | "tool"; content: string | null; tool_calls?: ToolCall[]; tool_call_id?: string; reasoning_content?: string};
-type Reply = {message: Message; finish: string};
+export type Message = {role: "system" | "user" | "assistant" | "tool"; content: string | null; tool_calls?: ToolCall[]; tool_call_id?: string; reasoning_content?: string};
+export type TokenUsage = {input:number;output:number;total:number};
+type Reply = {message: Message; finish: string; usage?:TokenUsage; firstOutputMs?:number};
+export type RuntimeSnapshot = {version:1;history:Message[];pending:ToolCall[];taskOpen:boolean;totalRounds:number;totalCalls:number};
+export function validateSnapshot(value:unknown):RuntimeSnapshot {
+    check(isObject(value)&&value.version===1&&Array.isArray(value.history)&&value.history.length<=3000&&Array.isArray(value.pending)&&value.pending.length<=128&&typeof value.taskOpen==="boolean","Invalid session history");
+    check(Number.isSafeInteger(value.totalRounds)&&Number(value.totalRounds)>=0&&Number.isSafeInteger(value.totalCalls)&&Number(value.totalCalls)>=0,"Invalid session counters");
+    const pending:ToolCall[]=[];
+    for(const msg of value.history){
+        check(isObject(msg)&&["user","assistant","tool"].includes(String(msg.role))&&(msg.content===null||typeof msg.content==="string"),"Invalid session message");
+        check(msg.reasoning_content===undefined||typeof msg.reasoning_content==="string","Invalid reasoning field");
+        if(msg.role==="tool"){
+            check(pending[0]?.id===msg.tool_call_id&&typeof msg.content==="string","Invalid tool result sequence");
+            pending.shift();
+        }else{
+            check(pending.length===0,"Unmatched tool call");
+            if(msg.tool_calls!==undefined){
+                check(msg.role==="assistant"&&Array.isArray(msg.tool_calls)&&msg.tool_calls.length>0&&msg.tool_calls.length<=128,"Invalid tool batch");
+                for(const call of msg.tool_calls){
+                    check(isObject(call)&&typeof call.id==="string"&&call.id.length>0&&call.type==="function"&&isObject(call.function)&&typeof call.function.name==="string"&&typeof call.function.arguments==="string"&&!pending.some(p=>p.id===call.id),"Invalid tool call");
+                    pending.push(call as ToolCall);
+                }
+            }
+        }
+    }
+    check(JSON.stringify(pending)===JSON.stringify(value.pending),"Invalid pending tool suffix");
+    check(value.taskOpen||pending.length===0,"Invalid completed task");
+    return JSON.parse(JSON.stringify(value)) as RuntimeSnapshot;
+}
+// Only identical old read-only results are compacted; the original history is retained.
+export function compactMessages(history:Message[],keep=24):Message[] {
+    const seen=new Map<string,string>();
+    const names=new Map<string,string>();
+    for(const m of history)for(const c of m.tool_calls??[])names.set(c.id,c.function.name);
+    return history.map((m,i)=>({m,i})).reverse().map(({m,i})=>{
+        if(m.role!=="tool"||!m.content||m.content.length<512||!["catalog","get_circuit","list_components"].includes(names.get(m.tool_call_id!)??""))return m;
+        const key=names.get(m.tool_call_id!)+"\n"+m.content;
+        const later=seen.get(key);
+        if(i<history.length-keep&&later)return {...m,content:JSON.stringify({duplicate_of:later,note:"Exactly identical to the later tool result with this call ID; original archived locally."})};
+        seen.set(key,m.tool_call_id!);return m;
+    }).reverse();
+}
+function decodeModelPacket(data:string):any {
+    if(data.trim().toLowerCase()==="invalid token")throw Error("飞牛登录令牌已失效。请在另一个标签页重新登录飞牛，再点击继续执行；不要刷新当前页面。");
+    try{return JSON.parse(data);}catch{throw Error("模型或网关返回非 JSON 响应，请检查服务状态（"+data.length+" 字符）。");}
+}
 export type AgentEvent =
     | {type: "round"; round: number}
+    | {type:"phase";phase:"reasoning"|"output"}
+    | {type:"round_end";round:number;elapsedMs:number;usage?:TokenUsage;firstOutputMs?:number}
+    | {type:"checkpoint"}
     | {type: "text"; delta: string}
     | {type: "tool_start"; id: string; name: string; arguments: unknown}
-    | {type: "tool_end"; id: string; name: string; result: unknown}
+    | {type: "tool_end"; id: string; name: string; result: unknown; elapsedMs?:number}
     | {type: "end"; status: string};
-export type AgentOptions = {model: string; endpoint?: string; maxRounds?: number; maxToolCalls?: number; timeoutMs?: number; reasoningEffort?: string; csrfToken?: string; system?: string};
+export type AgentOptions = {model: string; endpoint?: string; maxRounds?: number; maxToolCalls?: number; timeoutMs?: number; reasoningEffort?: string; csrfToken?: string; system?: string; requestUsage?:boolean; compactHistory?:boolean};
 export type ToolExecutor = (name: string, args: Record<string, unknown>, signal: AbortSignal) => Promise<unknown> | unknown;
 
 const MAX_RESPONSE = 4_000_000;
@@ -22,14 +69,16 @@ function abortIf(signal: AbortSignal) { if (signal.aborted) throw signal.reason 
 function isObject(value: unknown): value is Record<string, unknown> { return !!value && typeof value === "object" && !Array.isArray(value); }
 
 async function readReply(response: Response, signal: AbortSignal, emit: (event: AgentEvent) => void): Promise<Reply> {
-    if (!response.ok) throw Error("Model HTTP " + response.status + ": " + (await response.text()).slice(0, 2000));
+    if (!response.ok) {const raw=await response.text();if(raw.trim().toLowerCase()==="invalid token")decodeModelPacket(raw);throw Error("Model HTTP "+response.status+": "+raw.slice(0,500));}
     let content = "", reasoning = "", finish = "";
+    let usage:TokenUsage|undefined,firstOutputMs:number|undefined,phase="";const started=performance.now();
+    function setPhase(p:"reasoning"|"output"){if(p!==phase){phase=p;emit({type:"phase",phase:p});}}
     const calls = new Map<number, ToolCall>();
     function consume(delta: any, reason?: string) {
         if (reason) finish = reason;
         if (!delta) return;
-        if (typeof delta.content === "string") { content += delta.content; emit({type:"text", delta:delta.content}); }
-        if (typeof delta.reasoning_content === "string") reasoning += delta.reasoning_content;
+        if (typeof delta.content === "string") { if(delta.content.trim()){firstOutputMs??=performance.now()-started;setPhase("output");} content += delta.content; emit({type:"text", delta:delta.content}); }
+        if (typeof delta.reasoning_content === "string") {reasoning += delta.reasoning_content;if(delta.reasoning_content.trim()&&!content.trim())setPhase("reasoning");}
         for (const [i, part] of (delta.tool_calls ?? []).entries()) {
             const index = part.index ?? i;
             check(Number.isInteger(index) && index >= 0 && index < 128, "Invalid tool call index");
@@ -46,7 +95,9 @@ async function readReply(response: Response, signal: AbortSignal, emit: (event: 
     }
     function packet(data: string) {
         if (!data || data === "[DONE]") return;
-        const parsed = JSON.parse(data);
+        const parsed = decodeModelPacket(data);
+        const u=parsed.usage;
+        if(u&&Number.isFinite(u.prompt_tokens)&&Number.isFinite(u.completion_tokens))usage={input:u.prompt_tokens,output:u.completion_tokens,total:Number.isFinite(u.total_tokens)?u.total_tokens:u.prompt_tokens+u.completion_tokens};
         if (parsed.error) throw Error(String(parsed.error.message ?? "Model error"));
         const choice = parsed.choices?.[0];
         if (choice) consume(choice.delta ?? choice.message, choice.finish_reason);
@@ -87,7 +138,7 @@ async function readReply(response: Response, signal: AbortSignal, emit: (event: 
     check(finish !== "tool_calls" || tool_calls.length > 0, "Model ended with no tool calls");
     check(finish !== "stop" || tool_calls.length === 0, "Unexpected tool calls in final response");
     check(tool_calls.every(c=>c.id && c.function.name) && new Set(tool_calls.map(c=>c.id)).size === tool_calls.length, "Missing or duplicate tool call IDs");
-    return {finish,message:{role:"assistant",content:content || null,...(tool_calls.length?{tool_calls}:{}),...(reasoning?{reasoning_content:reasoning}:{})}};
+    return {finish,usage,firstOutputMs,message:{role:"assistant",content:content || null,...(tool_calls.length?{tool_calls}:{}),...(reasoning?{reasoning_content:reasoning}:{})}};
 }
 
 function validatedConfig(config: AgentOptions): AgentOptions {
@@ -113,11 +164,22 @@ export class AgentRuntime {
         check(!this.active,"Agent is running");
         this.config=validatedConfig(config);
     }
+    snapshot():RuntimeSnapshot {return JSON.parse(JSON.stringify({version:1,history:this.history,pending:this.pending,taskOpen:this.taskOpen,totalRounds:this.totalRounds,totalCalls:this.totalCalls}));}
+    restore(value:unknown) {
+        check(!this.active,"Agent is running");const s=validateSnapshot(value);
+        this.history=s.history;this.pending=[];this.taskOpen=s.taskOpen;this.totalRounds=s.totalRounds;this.totalCalls=s.totalCalls;
+        for(const call of s.pending)this.history.push({role:"tool",tool_call_id:call.id,content:JSON.stringify({ok:false,error:"Not replayed after restoring circuit snapshot; inspect current state"})});
+        // XML restoration resets dynamic state and invalidates old component IDs.
+        this.restored=true;
+        if(this.taskOpen)this.history.push({role:"user",content:"Session restored from an XML circuit snapshot. Old component IDs and instantaneous solver state are invalid. Inspect current circuit and remeasure as needed, then continue the original task; do not replay old mutations automatically."});
+    }
+    private restored=false;
+    updateBudget(maxRounds:number,maxToolCalls:number){this.config=validatedConfig({...this.config,maxRounds,maxToolCalls});}
     progress() { return {canResume:this.taskOpen&&!this.active,totalRounds:this.totalRounds,totalCalls:this.totalCalls,pendingCalls:this.pending.length}; }
     cancel() { if (this.active) { this.active.abort(new Error("Cancelled")); this.onCancel?.(); } }
     clear() {
         check(!this.active,"Agent is running");
-        this.history=[];this.pending=[];this.taskOpen=false;this.totalRounds=0;this.totalCalls=0;
+        this.history=[];this.pending=[];this.taskOpen=false;this.totalRounds=0;this.totalCalls=0;this.restored=false;
     }
     async run(prompt: string, listener: (e: AgentEvent) => void = () => {}) {
         check(!this.active,"Agent is already running");
@@ -137,7 +199,7 @@ export class AgentRuntime {
         return this.executeSlice(listener);
     }
     private async executeSlice(listener: (e: AgentEvent) => void) {
-        const rounds=this.config.maxRounds!,maxCalls=this.config.maxToolCalls!,timeout=this.config.timeoutMs!;
+        const timeout=this.config.timeoutMs!;
         const controller=new AbortController(),signal=controller.signal;
         this.active=controller;
         let calls=0,round=0,status="error";
@@ -148,14 +210,14 @@ export class AgentRuntime {
                 if(this.pending.length) {
                     // Keep batches intact at a budget boundary. Cancellation retains
                     // only the unexecuted suffix for the next slice.
-                    if(calls+this.pending.length>maxCalls){
+                    if(calls+this.pending.length>this.config.maxToolCalls!){
                         status="limit";
                         return {status,text:"Tool call limit reached; increase budget or continue",rounds:round,toolCalls:calls};
                     }
                     while(this.pending.length){
                         abortIf(signal);
                         const call=this.pending[0],name=call.function.name,id=call.id;
-                        calls++;this.totalCalls++;
+                        calls++;this.totalCalls++;const toolStarted=performance.now();
                         let result:unknown;
                         try{
                             const args:unknown=JSON.parse(call.function.arguments||"{}");
@@ -175,29 +237,36 @@ export class AgentRuntime {
                         }catch{result={ok:false,error:"Tool returned an unserializable result; inspect current state"};encoded=JSON.stringify(result);}
                         this.history.push({role:"tool",tool_call_id:id,content:encoded});
                         this.pending.shift();
-                        emit({type:"tool_end",id,name,result});
+                        emit({type:"tool_end",id,name,result,elapsedMs:performance.now()-toolStarted});
+                        emit({type:"checkpoint"});
                         abortIf(signal);
                     }
                 }
-                if(round>=rounds){
+                if(round>=this.config.maxRounds!){
                     status="limit";
                     return {status,text:"Round limit reached; task suspended",rounds:round,toolCalls:calls};
                 }
                 round++;this.totalRounds++;
+                emit({type:"checkpoint"});
                 emit({type:"round",round:this.totalRounds});
-                const request={model:this.config.model,stream:true,messages:[{role:"system",content:this.config.system??"You are a circuit design agent. Inspect the current circuit, use tools to build or modify it, simulate and verify against the user's requirements. Never claim verification without measurements. Use zero-based pin indices and SI units. Component IDs are invalid after full imports. Preserve existing work unless asked to replace it."},...this.history],tools:this.tools,tool_choice:"auto",parallel_tool_calls:false,...(this.config.reasoningEffort?{reasoning_effort:this.config.reasoningEffort}:{})};
+                const request={model:this.config.model,stream:true,messages:[{role:"system",content:(this.config.system??"You are a circuit design agent. Inspect the current circuit, use tools to build or modify it, simulate and verify against the user's requirements. Never claim verification without measurements. Use zero-based pin indices and SI units. Component IDs are invalid after full imports. Preserve existing work unless asked to replace it.")+(this.restored?" A saved XML snapshot was restored; old component IDs and instantaneous simulation values may no longer be valid. Inspect the live circuit before editing or measuring.": "")},...(this.config.compactHistory===false?this.history:compactMessages(this.history))],tools:this.tools,tool_choice:"auto",parallel_tool_calls:false,...(this.config.requestUsage?{stream_options:{include_usage:true}}:{}),...(this.config.reasoningEffort?{reasoning_effort:this.config.reasoningEffort}:{})};
+                const roundStarted=performance.now();
+                const body=JSON.stringify({...request,...(this.config.csrfToken?{csrf_token:this.config.csrfToken}:{})});
+                check(new TextEncoder().encode(body).byteLength<=8*1024*1024,"会话请求超过 8 MiB；请导出完整记录，再开启新对话继续当前电路。");
                 const timer=setTimeout(()=>controller.abort(new Error("Model request timed out")),timeout);
                 let reply:Reply;
                 try{
-                    const resp=await this.transport.call(globalThis,this.config.endpoint??"./api/agent/chat",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({...request,...(this.config.csrfToken?{csrf_token:this.config.csrfToken}:{})}),signal});
+                    const resp=await this.transport.call(globalThis,this.config.endpoint??"./api/agent/chat",{method:"POST",headers:{"Content-Type":"application/json"},body,signal});
                     reply=await readReply(resp,signal,emit);
                 }finally{clearTimeout(timer);}
+                emit({type:"round_end",round:this.totalRounds,elapsedMs:performance.now()-roundStarted,usage:reply.usage,firstOutputMs:reply.firstOutputMs});
                 this.history.push(reply.message);
                 if(reply.finish==="stop"){
                     this.taskOpen=false;status="complete";
                     return {status,text:reply.message.content??"",rounds:round,toolCalls:calls};
                 }
                 this.pending=reply.message.tool_calls!.slice();
+                emit({type:"checkpoint"});
             }
         }catch(e){
             status=signal.aborted?"cancelled":"error";

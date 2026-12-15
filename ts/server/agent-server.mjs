@@ -53,7 +53,7 @@ function requestPayload(input,defaultModel){
     if(typeof model!=="string"||!model.trim()||model.length>200)throw Object.assign(Error("Model required"),{status:400});
     if(input.tools!==undefined&&(!Array.isArray(input.tools)||input.tools.length>100))throw Object.assign(Error("Invalid tools"),{status:400});
     const payload={model,messages:input.messages,stream:true};
-    for(const k of ["tools","tool_choice","parallel_tool_calls","reasoning_effort"])if(input[k]!==undefined)payload[k]=input[k];
+    for(const k of ["tools","tool_choice","parallel_tool_calls","reasoning_effort","stream_options"])if(input[k]!==undefined)payload[k]=input[k];
     return payload;
 }
 async function writeChunk(res,chunk,signal){
@@ -119,14 +119,15 @@ export function createAgentServer(options={}){
                     for(;;){const {value,done}=await reader.read();if(done)break;await writeChunk(res,value,signal);}
                 }finally{await reader.cancel().catch(()=>{});reader.releaseLock();}
             }else{
-                const parsed=JSON.parse(await readSmall(response));
+                const raw=await readSmall(response);
+                let parsed;try{parsed=JSON.parse(raw);}catch{throw Error("CPA returned a non-JSON response");}
                 clearInterval(heartbeat);
                 await writeChunk(res,"data: "+JSON.stringify(parsed)+"\n\ndata: [DONE]\n\n",signal);
             }
             if(!res.destroyed)res.end();
         }catch(e){
             if(res.destroyed||res.writableEnded)return;
-            const message=e?.status?e.message:signal.aborted?"Upstream request cancelled or timed out":e?.message?.startsWith("CPA HTTP ")?e.message:"CPA request failed";
+            const message=e?.status?e.message:signal.aborted?"Upstream request cancelled or timed out":(e?.message?.startsWith("CPA HTTP ")||e?.message==="CPA returned a non-JSON response")?e.message:"CPA request failed";
             if(res.headersSent)res.end("\n\ndata: "+JSON.stringify({error:{message}})+"\n\n");
             else json(res,e?.status??502,{error:{message}});
         }finally{
