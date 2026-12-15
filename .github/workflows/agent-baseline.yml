@@ -1,0 +1,56 @@
+name: Agent baseline CI
+
+on:
+  push:
+    branches: [agent-dev]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: agent-baseline-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  baseline:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    defaults:
+      run:
+        working-directory: ts
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: ts/package-lock.json
+      - name: Install dependencies
+        run: npm ci
+      - name: Build
+        run: npm run build
+      - name: Unit tests
+        run: npm test
+      - name: Install Chromium
+        run: npx playwright install --with-deps chromium
+      - name: Simulator smoke tests (built app)
+        run: |
+          mkdir -p ../ci-results/screenshots
+          set -o pipefail
+          npm run test:app -- --dist --out=../ci-results/screenshots abs-cccs.txt abs-ccvs.txt abs-vccs.txt abs-vcvs.txt analogmux.txt capac.txt fullrect-sc.txt lrc.txt lrcswitch.txt ota-vca.txt td4.txt 2>&1 | tee ../ci-results/smoke.log
+      - name: Upload diagnostics
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: baseline-diagnostics
+          path: ci-results/
+          if-no-files-found: ignore
+      - name: Upload built simulator
+        if: success()
+        uses: actions/upload-artifact@v4
+        with:
+          name: circuitjs-ts-baseline
+          path: ts/dist/
+          if-no-files-found: error
