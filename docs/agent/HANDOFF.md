@@ -47,3 +47,6 @@
 ## 下一阶段入口：v0.3.x
 
 先核实 v0.2.0 发行与用户真机综合测试。优先统一声明式 experiment/testbench 执行协议与状态策略、全局预算/自动连续分段、实际采样/测量/断言；随后 parameter_sweep、诊断及收敛性、DC 与任务证据管理。不得把原生 XML 恢复当作动态 checkpoint，不重复实现求解器；继续维护 v0.2.x 覆盖限制。
+
+## v0.2.x follow-up (CI pending)
+CI #31 passed release workflow. User real v0.2.0 Buck session exposed alias inconsistency and uppercase-only ref rejection; repair: shared native tag resolver for all structured creation paths, mixed-case refs with reserved live-ID/UID namespaces, explicit net-centric build contract and error messages. New tests pending CI; old release unchanged. Continue with general context-budget/coverage work after validation; no Buck-specific behavior.

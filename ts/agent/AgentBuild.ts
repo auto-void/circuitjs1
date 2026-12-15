@@ -1,4 +1,4 @@
-import {validRef} from "./AgentIdentity";
+import {validRef,refRule} from "./AgentIdentity";
 import type {ParameterValue} from "./AgentComponentKnowledge";
 export type Placement={x:number;y:number;x2:number;y2:number};
 export type BuildComponent={ref:string;type:string;parameters?:Record<string,ParameterValue>;placement?:Placement};
@@ -12,7 +12,10 @@ export function planPlacements(components:BuildComponent[]):(BuildComponent&{pla
     check(Array.isArray(components)&&components.length>=1&&components.length<=128,"Expected 1..128 components");
     const refs=new Set<string>();
     return components.map((c,i)=>{
-        check(c&&validRef(c.ref)&&typeof c.type==="string"&&!refs.has(c.ref),"Invalid or duplicate component ref at "+i);
+        check(c&&typeof c==="object","Invalid component at index "+i);
+        check(validRef(c.ref),"Invalid component ref at index "+i+": "+JSON.stringify(c.ref)+"; "+refRule);
+        check(!refs.has(c.ref),"Duplicate component ref at index "+i+": "+c.ref);
+        check(typeof c.type==="string"&&c.type.length>0,"Invalid component type for "+c.ref);
         refs.add(c.ref);
         // Explicit placements override the simple spaced grid; no auto-routing
         // or visual quality guarantee. Native pin geometry is checked separately.

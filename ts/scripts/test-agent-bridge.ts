@@ -71,9 +71,9 @@ try {
         check(graph.available&&outNet&&outNet.terminals.some(p=>p.id===r1&&p.pin===1)&&outNet.terminals.some(p=>p.id===r2&&p.pin===0),"native labeled-node closure");
         check(graph.nets.some(n=>n.ground&&n.terminals.some(p=>p.id===r2&&p.pin===1)),"native ground closure");
         const ident=a.getDesign(),r1Identity=ident.components.find(e=>e.id===r1);
-        const renamed=a.patchCircuit(ident.revision,[{op:"set_ref",id:r1Identity.uid,ref:"DIVIDER_TOP"}]);
-        check(a.listComponents().find(e=>e.id===r1).ref==="DIVIDER_TOP","persistent UID target and ref rename");
-        let duplicateRef=false;try{a.patchCircuit(renamed.revision,[{op:"set_ref",id:r2,ref:"DIVIDER_TOP"}]);}catch{duplicateRef=true;}
+        const renamed=a.patchCircuit(ident.revision,[{op:"set_ref",id:r1Identity.uid,ref:"DividerTop"}]);
+        check(a.listComponents().find(e=>e.id===r1).ref==="DividerTop","persistent UID target and ref rename");
+        let duplicateRef=false;try{a.patchCircuit(renamed.revision,[{op:"set_ref",id:r2,ref:"DividerTop"}]);}catch{duplicateRef=true;}
         check(duplicateRef,"duplicate resulting ref rejected");
         check(!a.queryTopology().available,"stale topology after patch not exposed");
         let staleAppend=false;try{await a.addComponentsAsync([{type:"ResistorElm",x:512,y:64,x2:576,y2:64,parameters:{resistance:1000}}],undefined,ident.revision);}catch(e){staleAppend=String(e).includes("REVISION_CONFLICT");}
@@ -160,19 +160,19 @@ try {
         const overflow=a.validateCircuit('<cir>'+'<o/>'.repeat(205)+'<r x="0 0 64 0" r="-1"/></cir>',false);
         check(!overflow.valid&&overflow.errorCount===1&&overflow.warningCount===205&&overflow.issuesTruncated&&overflow.issues.some(i=>i.severity==="error"),"error survives warning cap");
         const beforePreview=a.getCircuit(),beforeIds=a.listComponents().map(e=>e.id).join(",");
-        const geometry=[{type:"AnalogSwitchElm",x:112,y:64,x2:240,y2:64,parameters:{onResistance:.05,pulldown:false}},{type:"ComparatorElm",x:384,y:64,x2:480,y2:64}];
+        const geometry=[{type:"as",x:112,y:64,x2:240,y2:64,parameters:{onResistance:.05,pulldown:false}},{type:"ComparatorElm",x:384,y:64,x2:480,y2:64}];
         const preview=await a.previewComponents(geometry);
-        check(preview.circuitModified===false&&preview.components[0].ports.length===3&&preview.components[1].ports.length===3,"preview geometry");
+        check(preview.circuitModified===false&&preview.components[0].type==="AnalogSwitchElm"&&preview.components[0].ports.length===3&&preview.components[1].ports.length===3,"preview geometry");
         check(a.getCircuit()===beforePreview&&a.listComponents().map(e=>e.id).join(",")===beforeIds,"preview does not mutate circuit or IDs");
         check(a.describeComponents(["dm","o","cir"]).every(x=>x.reviewed),"auxiliary knowledge");
         await a.loadCircuit('<cir ts="5e-6"/>',"strict");
         const [source,sw,op,cmp,behavior,label]=await a.addComponentsAsync([
             {type:"RailElm",x:64,y:64,x2:112,y2:64,parameters:{waveform:1,frequency:1000,maxVoltage:1,bias:2}},
-            {type:"AnalogSwitch2Elm",x:192,y:64,x2:288,y2:64,parameters:{onResistance:.05,offResistance:1e8,threshold:2.5,inverted:false,pulldown:false}},
+            {type:"as2",x:192,y:64,x2:288,y2:64,parameters:{onResistance:.05,offResistance:1e8,threshold:2.5,inverted:false,pulldown:false}},
             {type:"OpAmpElm",x:384,y:64,x2:480,y2:64,parameters:{maxOut:5,minOut:0,gain:100000}},
             {type:"ComparatorElm",x:560,y:64,x2:656,y2:64},
             {type:"VCVSElm",x:64,y:224,x2:160,y2:224,parameters:{inputCount:1,expression:"2*a"}},
-            {type:"LabeledNodeElm",x:240,y:224,x2:288,y2:224,parameters:{label:"TEST_NODE"}}
+            {type:"ln",x:240,y:224,x2:288,y2:224,parameters:{label:"TEST_NODE"}}
         ]);
         const byId=id=>a.listComponents().find(x=>x.id===id);
         check(byId(source).parameters.frequency===1000&&byId(sw).parameters.onResistance===.05&&byId(sw).ports.length===4,"structured source and switch");
@@ -218,9 +218,9 @@ try {
         const empty=a.getDesign({pause:true}),emptyXml=a.getCircuit();
         const buildComponents=[
             {ref:"V1",type:"DCVoltageElm",parameters:{maxVoltage:6}},
-            {ref:"R1",type:"ResistorElm",parameters:{resistance:1000}},
+            {ref:"R1",type:"r",parameters:{resistance:1000}},
             {ref:"R2",type:"ResistorElm",parameters:{resistance:2000}},
-            {ref:"G1",type:"GroundElm"}
+            {ref:"G1",type:"g"}
         ];
         const buildNets=[
             {name:"VIN_BUILD",pins:[{ref:"V1",pin:1},{ref:"R1",pin:0}]},
@@ -229,6 +229,8 @@ try {
         ];
         let badBuild=false;try{await a.buildCircuit({expectedRevision:empty.revision,components:buildComponents,nets:[...buildNets,{name:"INVALID",pins:[{ref:"R2",pin:99}]}]});}catch{badBuild=true;}
         check(badBuild&&a.getCircuit()===emptyXml&&a.listComponents().length===0,"invalid build leaves empty design unchanged");
+        let rejectedWire=false;try{await a.buildCircuit({expectedRevision:empty.revision,components:[{ref:"W1",type:"w"}],nets:[]});}catch(e){rejectedWire=String(e).includes("declare connections in nets");}
+        check(rejectedWire&&a.getCircuit()===emptyXml,"explicit wire alias rejected in net-centric build");
         const built=await a.buildCircuit({expectedRevision:empty.revision,components:buildComponents,nets:buildNets});
         check(built.applied&&built.components.length===4&&built.labels.length===7,"structured net build");
         const builtRun=await a.simulateTransient({duration:.001,start:"reset",mode:"fast",signals:["V(OUT_BUILD)"],measurements:[{signal:"V(OUT_BUILD)",metrics:["mean"]}]});
@@ -281,12 +283,12 @@ try {
         check(invalidMixed&&a.getCircuit()===initialMixed.xml&&a.listComponents().some(e=>e.id===oldTop.id),"invalid mixed plan no partial commit");
         const mixed=await a.patchCircuitAsync(initialMixed.revision,[
             {op:"set_parameters",id:oldTop.uid,parameters:{resistance:2000}},
-            {op:"replace",id:oldBottom.uid,component:{type:"ResistorElm",x:64,y:800,x2:160,y2:800,parameters:{resistance:2000}}},
+            {op:"replace",id:oldBottom.uid,component:{type:"r",x:64,y:800,x2:160,y2:800,parameters:{resistance:2000}}},
             ...r2Labels.map(e=>({op:"remove",id:e.uid})),
             {op:"move",id:outTopLabel.uid,dx:0,dy:512},
             {op:"connect",name:"OUT_BUILD",pins:[{id:"R1",pin:1},{id:"R2",pin:0}]},
             {op:"connect",name:"GND_BUILD",pins:[{id:"R2",pin:1}]},
-            {op:"add",component:{ref:"R_EXTRA",type:"ResistorElm",x:800,y:800,x2:896,y2:800,parameters:{resistance:4000}}},
+            {op:"add",component:{ref:"R_EXTRA",type:"r",x:800,y:800,x2:896,y2:800,parameters:{resistance:4000}}},
             {op:"connect",name:"OUT_BUILD",pins:[{id:"R_EXTRA",pin:0}]},
             {op:"connect",name:"GND_BUILD",pins:[{id:"R_EXTRA",pin:1}]}
         ]);

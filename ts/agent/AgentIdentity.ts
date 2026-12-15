@@ -6,7 +6,9 @@ export type ElementIdentity={uid:string;ref:string};
 export type IdentityElement=object&{getClassName():string};
 const identities=new WeakMap<object,Partial<ElementIdentity>>();
 export const validUid=(v:unknown):v is string=>typeof v==="string"&&/^u[0-9a-f]{32}$/.test(v);
-export const validRef=(v:unknown):v is string=>typeof v==="string"&&/^[A-Z][A-Z0-9_]{0,63}$/.test(v);
+// Preserve spelling and case; exclude the two existing target namespaces.
+export const refRule="1..64 ASCII characters, start with a letter, then letters/digits/underscore; case-sensitive; reserved: e followed by digits and native UID (u + 32 lowercase hex digits)";
+export const validRef=(v:unknown):v is string=>typeof v==="string"&&/^[A-Za-z][A-Za-z0-9_]{0,63}$/.test(v)&&!/^e[0-9]+$/.test(v)&&!validUid(v);
 function newUid(){return "u"+Array.from(crypto.getRandomValues(new Uint32Array(4)),n=>n.toString(16).padStart(8,"0")).join("");}
 export function restoreIdentity(elm:object,uid:unknown,ref:unknown,preserve:boolean){
     if(!preserve){identities.delete(elm);return;}
@@ -45,6 +47,6 @@ export function identityOf(elm:object):ElementIdentity{
     return {uid:found.uid,ref:found.ref};
 }
 export function setElementRef(elm:object,ref:string){
-    if(!validRef(ref))throw Error("Invalid component ref");
+    if(!validRef(ref))throw Error("Invalid component ref: "+refRule);
     const old=identityOf(elm);identities.set(elm,{...old,ref});
 }

@@ -8,6 +8,13 @@ describe("structured scalar net compiler",()=>{
         expect(p[1].placement.x).toBe(0);
         expect(()=>planPlacements([{ref:"R1",type:"ResistorElm"},{ref:"R1",type:"ResistorElm"}])).toThrow("duplicate");
     });
+    it("accepts case-sensitive refs and reports invalid and duplicate refs separately",()=>{
+        const comps=planPlacements([{ref:"Cout",type:"c"},{ref:"COUT",type:"CapacitorElm"}]);
+        expect(comps.map(c=>c.ref)).toEqual(["Cout","COUT"]);
+        expect(()=>planPlacements([{ref:"e12",type:"r"}])).toThrow("Invalid component ref at index 0");
+        expect(()=>planPlacements([{ref:"Cout",type:"c"},{ref:"Cout",type:"c"}])).toThrow("Duplicate component ref at index 1: Cout");
+        expect(planNetLabels([port("Cout",0,0,0),port("COUT",0,32,0)],[{name:"OUT",pins:[{ref:"Cout",pin:0},{ref:"COUT",pin:0}]}])).toHaveLength(2);
+    });
     it("rejects ambiguous coincident connections, unknown pins and multiple assignments",()=>{
         const ports=[port("R1",0,64,64),port("R2",0,64,64)];
         const n={name:"OUT",pins:[{ref:"R1",pin:0},{ref:"R2",pin:0}]};

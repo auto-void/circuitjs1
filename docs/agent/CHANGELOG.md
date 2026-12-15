@@ -89,3 +89,6 @@ Engineering foundation slice 5 — acceptance candidate, pending CI. Shared sour
 ## v0.2.0 release commit (publication pending)
 
 - Bump fnOS package VERSION to 0.2.0; CI selects exactly one package and checks manifest/filename version equality. Release notes file used by the existing CI-gated immutable prerelease mechanism. No solver or agent functional change from d53e40f. Prior v0.1.9 release unchanged. Verify new run and release asset before reporting publication.
+
+## Unreleased — structured interface consistency
+- User Buck session exposed native XML tags accepted by describe but rejected in preview/create, and a mixed-case ref rejected by build. Resolve through the native registry across structured entrypoints; retain reviewed schema gate and net-centric constraints. Expand ref syntax case-sensitively with live-ID/UID exclusions, separate format/duplicate errors, explicit tool descriptions; add unit and browser regression. No solver or release-version changes. CI pending.

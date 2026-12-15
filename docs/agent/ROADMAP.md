@@ -60,3 +60,6 @@
 ## v0.2.0 验收候选
 
 CI #28 已确认前四切片基础。切片 5 扩展电流源、反相器、逻辑输出及六类门电路，原生数字真值、三输入门、电流源、取消和编辑器复制/撤销/重做验证通过 CI #30。五个切片已验收；发行 0.2.0 待 CI 与 release asset 核实。阶段发行不等于 30 项完整愿景完成；复杂模型、总线/嵌套身份、任意事务、完整 ERC、solver checkpoint、工程对象持久化仍需推进。
+
+### v0.2.x follow-up (pending CI)
+P0-03/04/06, P1-11: unify native tag/class resolution for describe and structured creation; accept mixed-case refs excluding live IDs and UIDs; clarify named-net build vs coordinate wiring. New unit/browser regression added; existing status unchanged until CI evidence.

@@ -1,7 +1,7 @@
 import { ElementFactory } from "../ElementFactory";
 import { DiodeModel } from "../DiodeModel";
 import {listModels,referencesFor} from "./AgentModelKnowledge";
-import {ensureIdentities,identityOf,setElementRef,validUid,validRef,restoreIdentity} from "./AgentIdentity";
+import {ensureIdentities,identityOf,setElementRef,validUid,validRef,refRule,restoreIdentity} from "./AgentIdentity";
 import {SnapshotStore,indexDesign,diffDesign,type DesignDelta,type SnapshotSummary} from "./AgentSnapshots";
 import {planPlacements,planNetLabels,validNetName,type BuildRequest,type BuildPort,type LabelPlacement} from "./AgentBuild";
 import {CircuitNode} from "../CircuitNode";
@@ -10,7 +10,7 @@ import { Scope } from "../Scope";
 import {makeRunProfile,summarizeProfile,type RunMode} from "./AgentRunProfile";
 import { CirSim } from "../CirSim";
 import { WaveRun, validateMeasurements, type Measurement, type SignalMeta } from "./AgentWaveform";
-import {specs,specFor,structuredRules,parameterValue,pinNames,checkValue,describeExpressionLanguage,validateCircuit,batchParameterNames,isReviewedGate,type ParameterValue} from "./AgentComponentKnowledge";
+import {specs,specFor,resolveComponentType,resolveStructuredType,structuredRules,parameterValue,pinNames,checkValue,describeExpressionLanguage,validateCircuit,batchParameterNames,isReviewedGate,type ParameterValue} from "./AgentComponentKnowledge";
 
 // A deliberately small, data-only bridge. Never expose raw simulator objects to a model.
 // IDs are valid only for the current live instance, not across imports/undo.
@@ -59,6 +59,7 @@ function numberOrNull(value: unknown): number | null { return typeof value === "
 function coordinate(value: unknown): asserts value is number {
     requireCondition(typeof value === "number" && Number.isSafeInteger(value) && Math.abs(value) <= 1000000, "Invalid coordinate");
 }
+function structuredType(type:string):string{return resolveStructuredType(type,CirSim.xmlDumpTypeMap);}
 function validateParameters(type:string,params:Record<string,ParameterValue>,existing?:any):void{
     const spec=specFor(type);
     requireCondition(spec?.structured,"Unsupported structured component type: "+type+"; use describe_component");
@@ -202,8 +203,9 @@ export class AgentCircuitAPI {
             if(op.op==="add"||op.op==="replace"){
                 const c=op.component;
                 requireCondition(c&&typeof c.type==="string","Missing component specification");
-                validateParameters(c.type,c.parameters??{});
-                classes.push(c.type==="VoltageElm"?"DCVoltageElm":c.type);
+                const type=structuredType(c.type);
+                validateParameters(type,c.parameters??{});
+                classes.push(type==="VoltageElm"?"DCVoltageElm":type);
             }else if(op.op==="connect")classes.push("LabeledNodeElm");
         }
         this.busy=true;
@@ -246,7 +248,7 @@ export class AgentCircuitAPI {
             const make=(c:PatchComponent,fallbackRef?:string):any=>{
                 requireCondition(c&&typeof c.type==="string","Missing component specification");
                 const ref=c.ref??fallbackRef;
-                requireCondition(validRef(ref),"New component requires a valid ref");
+                requireCondition(validRef(ref),"New component requires a valid ref: "+refRule);
                 const e=this.buildDetached([c])[0];
                 detached.push(e);
                 requireCondition(this.scalarStructuralElement(e),"Only reviewed planar scalar native elements supported");
@@ -270,7 +272,7 @@ export class AgentCircuitAPI {
                 }
                 const item:LiveEdit={elm,id:this.id(elm),oldRef:identity.ref,newRef:identity.ref,writes:[]};
                 if(op.op==="set_ref"){
-                    requireCondition(validRef(op.ref),"Invalid component ref");item.newRef=op.ref;
+                    requireCondition(validRef(op.ref),"Invalid component ref: "+refRule);item.newRef=op.ref;
                 }else if(op.op==="set_parameters")item.writes=this.parameterWrites(elm,op.parameters);
                 else if(op.op==="move"){
                     // Translation only, using a narrow source-reviewed geometry
@@ -458,9 +460,10 @@ export class AgentCircuitAPI {
         requireCondition(this.app.elmList.length===0,"Initial build_circuit requires an empty live circuit. Save/clear explicitly before replacing existing work.");
         const components=planPlacements(request.components);
         const specs:ComponentSpec[]=components.map(c=>{
-            requireCondition(c.type!=="WireElm"&&c.type!=="LabeledNodeElm","Use named nets rather than explicit wires/labels in structured build");
-            validateParameters(c.type,c.parameters??{});
-            return {type:c.type,...c.placement,parameters:c.parameters};
+            const type=structuredType(c.type);
+            requireCondition(type!=="WireElm"&&type!=="LabeledNodeElm","build_circuit does not accept explicit wires/labels ("+c.ref+"); declare connections in nets or use add_components for coordinate wiring");
+            validateParameters(type,c.parameters??{});
+            return {type,...c.placement,parameters:c.parameters};
         });
         this.busy=true;
         try{await ElementFactory.ensureLoaded([...specs.map(s=>s.type==="VoltageElm"?"DCVoltageElm":s.type),"LabeledNodeElm"]);signal?.throwIfAborted();}
@@ -583,7 +586,7 @@ export class AgentCircuitAPI {
             if(requested==="cir")return {requested,type:"circuit XML root",reviewed:true,structured:false,source:"CircuitXMLDeserializer.ts / CircuitXMLSerializer.ts",behavior:"Full circuit XML; ts max timestep seconds, mts minimum timestep seconds, ic simulation speed, f flags (64 adaptive steps, 128 auto DC on reset), vr display voltage range. cb/pb display settings; st solver type."};
             if(requested==="dm"||requested==="DiodeModel")return {requested,type:"DiodeModel",reviewed:true,structured:false,source:"DiodeModel.ts",xmlType:"dm",parameters:{nm:"model name",is:"saturation current A",rs:"series resistance ohm",n:"emission coefficient",bv:"breakdown voltage V (0 disables)",fi:"forward current",f:"flags"},behavior:"Define model before diode referencing its mo. Missing names may fall back to default; use actual registered names.",models:DiodeModel.getModelList(false).slice(0,100).map(m=>({name:m.name,builtIn:m.builtIn,saturationCurrent:m.saturationCurrent,seriesResistance:m.seriesResistance,emissionCoefficient:m.emissionCoefficient,breakdownVoltage:m.breakdownVoltage}))};
             if(requested==="o"||requested==="Scope")return {requested,type:"Scope XML",reviewed:true,structured:false,source:"ScopeSerializer.ts / ScopeTrigger.ts",xmlType:"o",behavior:"Place after circuit elements. en is zero-based element index in serialized circuit, not Agent ID. sp scope speed; p position; f native display flags (x-prefixed hex supported). Child p has v plot value, sc scale, optional e element index, f hexadecimal plot flags, ms manual scale and mp position. Preserve native exported flags instead of guessing. Trigger settings are optional. Embedded ScopeElm is a different native component; this describes external scopes only.",plotValues:{voltage:Scope.VAL_VOLTAGE,current:Scope.VAL_CURRENT,power:Scope.VAL_POWER},validation:"Auxiliary XML still has partial schema coverage."};
-            const type=specFor(requested)?requested:CirSim.xmlDumpTypeMap.get(requested)??requested;
+            const type=resolveComponentType(requested,CirSim.xmlDumpTypeMap);
             const s=specFor(type);
             if(!s)return {requested,type,reviewed:false,registered:ElementFactory.hasClass(type)||Boolean(ElementFactory.getLazyClass(type))||Array.from(CirSim.xmlDumpTypeMap.values()).includes(type),xmlTypes:Array.from(CirSim.xmlDumpTypeMap).filter(([,v])=>v===type).map(([k])=>k),modelReferences:referencesFor(CirSim.xmlDumpTypeMap.has(requested)?requested:Array.from(CirSim.xmlDumpTypeMap).find(([,v])=>v===type)?.[0]??requested),note:"No reviewed semantic schema for this type. Do not invent parameters or pin semantics."};
             return {requested,type,reviewed:true,xmlType:s.xml,structured:s.structured,parameters:s.parameters,batchEditable:batchParameterNames(type),modelReferences:referencesFor(s.xml),pins:pinNames(type).map((name,index)=>({index,name})),dynamicPins:type==="VCVSElm"||type==="VCCSElm"||isReviewedGate(type),behavior:s.behavior,additionalXmlAttributes:s.extra??{},commonXmlAttributes:{x:"four integer coordinates x1 y1 x2 y2",f:"native flag bitmask"},source:s.source};
@@ -595,7 +598,7 @@ export class AgentCircuitAPI {
         const checkRevision=()=>{if(expectedRevision!==undefined){requireCondition(!this.app.simIsRunning(),"Pause before revision-checked add");requireCondition(expectedRevision===this.observeDesign().revision,"REVISION_CONFLICT: inspect get_design again before adding");}};
         checkRevision();
         requireCondition(Array.isArray(specs)&&specs.length>0&&specs.length<=256,"Expected 1..256 components");
-        for(const s of specs){requireCondition(s&&typeof s.type==="string","Invalid component");validateParameters(s.type,s.parameters??{});}
+        specs=specs.map(s=>{requireCondition(s&&typeof s.type==="string","Invalid component");const type=structuredType(s.type);validateParameters(type,s.parameters??{});return {...s,type};});
         // Load native lazy classes without changing the live circuit. The runtime's
         // cancellation signal is checked before committing after the asynchronous load.
         this.busy=true;
@@ -615,8 +618,8 @@ export class AgentCircuitAPI {
     }
     private buildDetached(specs:ComponentSpec[]){
         requireCondition(Array.isArray(specs)&&specs.length>0&&specs.length<=256,"Expected 1..256 components");
+        specs=specs.map(s=>{requireCondition(s&&typeof s.type==="string","Invalid component");return {...s,type:structuredType(s.type)};});
         for(const s of specs){
-            requireCondition(s&&typeof s.type==="string","Invalid component");
             for(const p of [s.x,s.y,s.x2,s.y2])coordinate(p);
             requireCondition(s.x!==s.x2||s.y!==s.y2,"Zero-length component");
             validateParameters(s.type,s.parameters??{});
@@ -638,7 +641,7 @@ export class AgentCircuitAPI {
     async previewComponents(specs:ComponentSpec[],signal?:AbortSignal){
         this.editable();
         requireCondition(Array.isArray(specs)&&specs.length>0&&specs.length<=32,"Expected 1..32 preview components");
-        for(const s of specs){requireCondition(s&&typeof s.type==="string","Invalid component");validateParameters(s.type,s.parameters??{});}
+        specs=specs.map(s=>{requireCondition(s&&typeof s.type==="string","Invalid component");const type=structuredType(s.type);validateParameters(type,s.parameters??{});return {...s,type};});
         this.busy=true;
         let detached:any[]=[];
         try{

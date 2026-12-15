@@ -53,6 +53,16 @@ export const specs:Record<string,Spec>={
 };
 export const structuredRules=Object.fromEntries(Object.entries(specs).filter(([,s])=>s.structured).map(([k,s])=>[k,Object.fromEntries(Object.entries(s.parameters).map(([n,p])=>[n,p.rule]))]));
 export function specFor(type:string):Spec|undefined{return Object.hasOwn(specs,type)?specs[type]:undefined;}
+// Case-sensitive native registry lookup, not a separate list of aliases. Explicit
+// reviewed class names win (e.g. ACVoltageElm and DCVoltageElm share XML v).
+export function resolveComponentType(type:string,registry:ReadonlyMap<string,string>):string{
+    return specFor(type)?type:registry.get(type)??type;
+}
+export function resolveStructuredType(type:string,registry:ReadonlyMap<string,string>):string{
+    const canonical=resolveComponentType(type,registry);
+    if(!specFor(canonical)?.structured)throw Error("Unsupported structured component type: "+type+"; use describe_component (structured:true)");
+    return canonical;
+}
 export function pinNames(type:string,inputCount?:number):string[]{
     if(type==="VCVSElm"||type==="VCCSElm"){
         const n=inputCount??2;
