@@ -20,7 +20,7 @@
 import { CirSim } from "./CirSim";
 import { measureFrequency } from "./FrequencyMeter";
 import { AgentCircuitAPI } from "./agent/AgentCircuitAPI";
-import { makeCircuitRuntime } from "./agent/CircuitTools";
+import { makeCircuitRuntime, normalizeCircuitOptions } from "./agent/CircuitTools";
 import type { AgentOptions } from "./agent/AgentRuntime";
 import { mountAgentPanel } from "./agent/AgentPanel";
 
@@ -87,9 +87,9 @@ export class JSInterface {
         let runtime: ReturnType<typeof makeCircuitRuntime> | undefined;
         (window as any).CircuitJS1 = {
             agent: {...api, configure: (config: AgentOptions) => {
-                if (runtime) runtime.clear(); // rejects replacement while active
-                runtime = makeCircuitRuntime(api,config);
-                return {run:runtime.run.bind(runtime),cancel:runtime.cancel.bind(runtime),clear:runtime.clear.bind(runtime)};
+                if (runtime) runtime.updateConfig(normalizeCircuitOptions(config));
+                else runtime = makeCircuitRuntime(api,config);
+                return {run:runtime.run.bind(runtime),resume:runtime.resume.bind(runtime),progress:runtime.progress.bind(runtime),cancel:runtime.cancel.bind(runtime),clear:runtime.clear.bind(runtime)};
             }},
             setSimRunning:  (run: boolean) => that.setSimRunning(run),
             getTime:        () => that.getTime(),

@@ -62,7 +62,77 @@ describe("Agent runtime",()=>{
         const transport:typeof fetch=async()=>response([chunk({tool_calls:[{index:0,id:"a",function:{name:"probe",arguments:"{}"}},{index:1,id:"b",function:{name:"probe",arguments:"{}"}}]}),chunk({},"tool_calls")]);
         let count=0;
         const runtime=new AgentRuntime({model:"mock",maxToolCalls:1},tools,()=>++count,transport);
-        expect(await runtime.run("test")).toMatchObject({status:"error",toolCalls:0});
+        expect(await runtime.run("test")).toMatchObject({status:"limit",toolCalls:0});
         expect(count).toBe(0);
+        expect(runtime.progress()).toMatchObject({canResume:true,pendingCalls:2});
+    });
+    it("resumes after round limit with exact history and changed settings",async()=>{
+        const requests:any[]=[];
+        let executions=0;
+        const transport:typeof fetch=async (_url,init)=>{
+            const body=JSON.parse(String(init!.body));requests.push(body);
+            if(requests.length===1)return response([chunk({tool_calls:[{id:"original",function:{name:"probe",arguments:"{}"}}]}),chunk({},"tool_calls")]);
+            return response([chunk({content:"done"}),chunk({},"stop")]);
+        };
+        const r=new AgentRuntime({model:"mock",maxRounds:1},tools,()=>({value:++executions}),transport);
+        expect(await r.run("original task")).toMatchObject({status:"limit",rounds:1,toolCalls:1});
+        r.updateConfig({model:"mock",maxRounds:3,reasoningEffort:"high"});
+        expect(await r.resume()).toMatchObject({status:"complete",rounds:1,toolCalls:0});
+        expect(requests[1].reasoning_effort).toBe("high");
+        expect(requests[1].messages.map((m:any)=>m.role)).toEqual(["system","user","assistant","tool"]);
+        expect(requests[1].messages[1].content).toBe("original task");
+        expect(requests[1].messages[3].tool_call_id).toBe("original");
+        expect(executions).toBe(1);
+        expect(r.progress()).toEqual({canResume:false,totalRounds:2,totalCalls:1,pendingCalls:0});
+    });
+    it("retains a whole pending batch at the tool limit, then executes it once",async()=>{
+        let requests=0;const executed:string[]=[];
+        const transport:typeof fetch=async (_url,init)=>{
+            if(++requests===1)return response([chunk({tool_calls:[{index:0,id:"a",function:{name:"probe",arguments:'{"id":"a"}'}},{index:1,id:"b",function:{name:"probe",arguments:'{"id":"b"}'}}]}),chunk({},"tool_calls")]);
+            const body=JSON.parse(String(init!.body));
+            expect(body.messages.slice(-2).map((m:any)=>m.tool_call_id)).toEqual(["a","b"]);
+            return response([chunk({content:"done"}),chunk({},"stop")]);
+        };
+        const r=new AgentRuntime({model:"mock",maxToolCalls:1},tools,(_n,args)=>executed.push(String(args.id)),transport);
+        expect(await r.run("batch")).toMatchObject({status:"limit",toolCalls:0});
+        r.updateConfig({model:"mock",maxToolCalls:2});
+        expect(await r.resume()).toMatchObject({status:"complete",toolCalls:2});
+        expect(executed).toEqual(["a","b"]);
+    });
+    it("retains completed tool feedback after cancellation and resumes only unexecuted calls",async()=>{
+        let requests=0;const executed:string[]=[];
+        const transport:typeof fetch=async (_url,init)=>{
+            if(++requests===1)return response([chunk({tool_calls:[{index:0,id:"a",function:{name:"probe",arguments:'{"id":"a"}'}},{index:1,id:"b",function:{name:"probe",arguments:'{"id":"b"}'}}]}),chunk({},"tool_calls")]);
+            const body=JSON.parse(String(init!.body));
+            expect(body.messages.slice(-2).map((m:any)=>m.tool_call_id)).toEqual(["a","b"]);
+            expect(JSON.parse(body.messages.at(-2).content)).toEqual({ok:true,data:"a"});
+            return response([chunk({content:"done"}),chunk({},"stop")]);
+        };
+        const r=new AgentRuntime({model:"mock"},tools,(_n,args)=>{
+            const id=String(args.id);executed.push(id);if(id==="a")r.cancel();return id;
+        },transport);
+        expect(await r.run("batch")).toMatchObject({status:"cancelled",toolCalls:1});
+        expect(r.progress()).toMatchObject({canResume:true,pendingCalls:1});
+        expect(await r.resume()).toMatchObject({status:"complete",toolCalls:1});
+        expect(executed).toEqual(["a","b"]);
+    });
+    it("preserves history after failure and explicitly closes superseded pending calls",async()=>{
+        let requests=0;const seen:any[]=[];
+        const transport:typeof fetch=async (_url,init)=>{
+            const body=JSON.parse(String(init!.body));seen.push(body);
+            if(++requests===1)return response([chunk({tool_calls:[{index:0,id:"a",function:{name:"probe",arguments:"{}"}},{index:1,id:"b",function:{name:"probe",arguments:"{}"}}]}),chunk({},"tool_calls")]);
+            if(requests===2)return new Response("temporary failure",{status:502});
+            return response([chunk({content:"done"}),chunk({},"stop")]);
+        };
+        let count=0;
+        const r=new AgentRuntime({model:"mock",maxToolCalls:1},tools,()=>++count,transport);
+        expect(await r.run("first")).toMatchObject({status:"limit"});
+        expect(await r.run("new instruction")).toMatchObject({status:"error"});
+        expect(seen[1].messages.slice(-3).map((m:any)=>m.role)).toEqual(["tool","tool","user"]);
+        expect(JSON.parse(seen[1].messages.at(-2).content).ok).toBe(false);
+        expect(await r.resume()).toMatchObject({status:"complete"});
+        expect(seen[2].messages).toEqual(seen[1].messages);
+        expect(count).toBe(0);
+        r.clear();expect(r.progress()).toEqual({canResume:false,totalRounds:0,totalCalls:0,pendingCalls:0});
     });
 });

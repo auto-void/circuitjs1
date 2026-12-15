@@ -49,7 +49,7 @@ jobs:
       - name: Build fnOS FPK
         run: python3 ../packaging/fnos/build_fpk.py --out ../release
       - name: Validate packaged application and gateway
-        run: node scripts/test-agent-fpk.mjs ../release/CircuitJSAgent_0.1.2_x86.fpk
+        run: node scripts/test-agent-fpk.mjs ../release/CircuitJSAgent_0.1.3_x86.fpk
       - name: Upload fnOS Alpha FPK
         if: success()
         uses: actions/upload-artifact@v4

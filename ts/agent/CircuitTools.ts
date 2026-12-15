@@ -17,11 +17,14 @@ export const circuitTools = [
     tool("simulate","Run the actual solver for at least duration seconds of simulated time, then pause. Check reason/error and read component voltages afterwards.",{duration:num,timeoutMs:integer},["duration"]),
     tool("status","Read solver state, simulation time and error."),
 ];
-export function makeCircuitRuntime(api: ReturnType<AgentCircuitAPI["publicAPI"]>, config: AgentOptions) {
+export function normalizeCircuitOptions(config: AgentOptions): AgentOptions {
     // The model cannot supply an endpoint or call arbitrary JavaScript through a tool.
     const endpoint = new URL(config.endpoint ?? "./api/agent/chat",window.location.href);
     if (endpoint.origin !== window.location.origin || endpoint.username || endpoint.password) throw Error("Agent endpoint must be same-origin");
-    return new AgentRuntime({...config,endpoint:endpoint.href},circuitTools,async (name,args,signal)=>{
+    return {...config,endpoint:endpoint.href};
+}
+export function makeCircuitRuntime(api: ReturnType<AgentCircuitAPI["publicAPI"]>, config: AgentOptions) {
+    return new AgentRuntime(normalizeCircuitOptions(config),circuitTools,async (name,args,signal)=>{
         signal.throwIfAborted();
         // A finite allowlist: never dispatch arbitrary property names from model output.
         switch(name) {

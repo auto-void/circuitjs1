@@ -1,6 +1,6 @@
 import type { AgentEvent, AgentOptions } from "./AgentRuntime";
 import type { makeCircuitRuntime } from "./CircuitTools";
-type Session = Pick<ReturnType<typeof makeCircuitRuntime>, "run"|"cancel"|"clear">;
+type Session = Pick<ReturnType<typeof makeCircuitRuntime>, "run"|"resume"|"progress"|"cancel"|"clear">;
 type API = {configure:(options:AgentOptions)=>Session};
 function element<K extends keyof HTMLElementTagNameMap>(tag:K, text?:string, cls?:string):HTMLElementTagNameMap[K]{
     const e=document.createElement(tag);
@@ -30,10 +30,10 @@ export function mountAgentPanel(api:API){
     for(const value of ["","low","medium","high","xhigh","max"]){
         const op=element("option",value||"服务端默认");op.value=value;effort.append(op);
     }
-    const rounds=element("input");rounds.type="number";rounds.min="1";rounds.max="200";rounds.value="20";
-    const calls=element("input");calls.type="number";calls.min="1";calls.max="1000";calls.value="100";
+    const rounds=element("input");rounds.type="number";rounds.min="1";rounds.max="200";rounds.value="50";rounds.id="agent-rounds";
+    const calls=element("input");calls.type="number";calls.min="1";calls.max="1000";calls.value="150";calls.id="agent-tool-limit";
     const timeout=element("input");timeout.type="number";timeout.min="1";timeout.max="120";timeout.value="30";
-    settings.append(field("模型",model),field("推理强度",effort),field("最大轮数",rounds),field("工具调用上限",calls),field("单轮超时（分钟）",timeout));
+    settings.append(field("模型",model),field("推理强度",effort),field("本次执行轮数",rounds),field("本次工具调用上限",calls),field("单轮超时（分钟）",timeout));
     const log=element("div",undefined,"agent-log");log.id="agent-log";log.setAttribute("role","log");
     log.append(element("div","描述电路目标，或要求检查、修改当前电路。Agent 可以直接操作仿真器。","agent-hint"));
     const composer=element("form",undefined,"agent-composer");
@@ -42,7 +42,8 @@ export function mountAgentPanel(api:API){
     const reset=element("button","新对话");reset.type="button";reset.id="agent-reset";
     const cancel=element("button","停止");cancel.type="button";cancel.id="agent-cancel";cancel.disabled=true;
     const send=element("button","发送","agent-primary");send.type="submit";send.id="agent-send";send.disabled=true;
-    controls.append(reset,cancel,send);composer.append(prompt,controls);
+    const resume=element("button","继续执行");resume.type="button";resume.id="agent-resume";resume.hidden=true;resume.disabled=true;
+    controls.append(reset,cancel,resume,send);composer.append(prompt,controls);
     panel.append(heading,status,settings,log,composer);document.body.append(toggle,panel);
     let session:Session|undefined,signature="",busy=false,configured=false,checked=false,defaultModel="",csrfToken:string|undefined;
     function show(open:boolean){panel.hidden=!open;toggle.setAttribute("aria-expanded",String(open));if(open){if(!checked)void refresh();prompt.focus();}}
@@ -53,6 +54,8 @@ export function mountAgentPanel(api:API){
         for(const f of [model,effort,rounds,calls,timeout,reset])f.disabled=busy;
         send.disabled=busy||!configured;
         cancel.disabled=!busy;
+        resume.hidden=!(session?.progress().canResume);
+        resume.disabled=busy||!configured||!(session?.progress().canResume);
     }
     async function refresh(){
         checked=true;
@@ -76,26 +79,29 @@ export function mountAgentPanel(api:API){
         const text=JSON.stringify(value,null,2)??"";
         return text.length>12000?text.slice(0,12000)+"\n…（界面预览截断）":text;
     }
-    reset.addEventListener("click",()=>{if(busy)return;session?.clear();session=undefined;signature="";log.replaceChildren(element("div","已开始新对话，当前电路未清除。","agent-hint"));});
+    reset.addEventListener("click",()=>{if(busy)return;session?.clear();session=undefined;signature="";log.replaceChildren(element("div","已开始新对话，当前电路未清除。","agent-hint"));status.textContent="新对话";sync();});
     cancel.addEventListener("click",()=>{session?.cancel();status.textContent="正在停止…";});
-    composer.addEventListener("submit",async e=>{
-        e.preventDefault();if(busy||!configured)return;
-        const text=prompt.value.trim();if(!text)return;
+    async function execute(continuing:boolean){
+        if(busy||!configured)return;
+        const text=prompt.value.trim();
+        if(continuing?!session?.progress().canResume:!text)return;
         const options:AgentOptions={model:model.value.trim()||defaultModel,csrfToken,reasoningEffort:effort.value||undefined,maxRounds:Number(rounds.value),maxToolCalls:Number(calls.value),timeoutMs:Number(timeout.value)*60000};
         if(!options.model){status.textContent="请填写模型 ID";settings.open=true;return;}
         const key=JSON.stringify(options);
         try{
             if(!session||signature!==key){
-                if(session)message("系统","模型或执行设置已变化，开始新的上下文。");
+                if(session)message("系统","执行设置已更新，保留原有对话及工具结果。");
                 session=api.configure(options);signature=key;
             }
-            busy=true;sync();prompt.value="";message("你",text,"agent-user");
+            busy=true;sync();
+            if(continuing)message("系统","从原任务断点继续执行。");
+            else{prompt.value="";message("你",text,"agent-user");}
             let reply:HTMLElement|undefined;
             const tools=new Map<string,HTMLDetailsElement>();
             const onEvent=(event:AgentEvent)=>{
                 switch(event.type){
                     case "round": status.textContent="模型调用 · 第 "+event.round+" 轮";reply=undefined;break;
-                    case "text": if(!reply)reply=message("Agent","");reply.append(document.createTextNode(event.delta));break;
+                    case "text": if(!reply){if(!event.delta.trim())break;reply=message("Agent","");}reply.append(document.createTextNode(event.delta));break;
                     case "tool_start": {
                         reply=undefined;status.textContent="执行工具 · "+event.name;
                         const detail=element("details",undefined,"agent-tool");
@@ -112,12 +118,16 @@ export function mountAgentPanel(api:API){
                 }
                 log.scrollTop=log.scrollHeight;
             };
-            const result=await session.run(text,onEvent);
-            if(result.status!=="complete")message("系统",result.text,"agent-error");
-            else if(!reply&&result.text)message("Agent",result.text);
-            status.textContent=({complete:"已完成",cancelled:"已停止",limit:"达到轮数上限",error:"执行失败"} as Record<string,string>)[result.status]+" · "+result.rounds+" 轮 · "+result.toolCalls+" 次工具";
+            const result=continuing?await session.resume(onEvent):await session.run(text,onEvent);
+            if(result.status==="limit")message("系统","已暂停："+result.text+"。点击继续执行即可保留上下文续跑，无需重新输入任务。");
+            else if(result.status!=="complete")message("系统",result.text+"。已保留上下文。","agent-error");
+            else if(!reply&&result.text.trim())message("Agent",result.text);
+            const progress=session.progress();
+            status.textContent=({complete:"已完成",cancelled:"已停止",limit:"已暂停 · 可继续",error:"执行失败 · 可重试"} as Record<string,string>)[result.status]+" · "+progress.totalRounds+" 轮 · "+progress.totalCalls+" 次工具";
         }catch(err){message("错误",err instanceof Error?err.message:String(err),"agent-error");status.textContent="执行失败";}
         finally{busy=false;sync();prompt.focus();}
-    });
+    }
+    composer.addEventListener("submit",e=>{e.preventDefault();void execute(false);});
+    resume.addEventListener("click",()=>{void execute(true);});
     prompt.addEventListener("keydown",e=>{if(e.key==="Enter"&&(e.ctrlKey||e.metaKey)){e.preventDefault();composer.requestSubmit();}});
 }

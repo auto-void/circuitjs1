@@ -31,6 +31,8 @@ const upstream=createServer(async(req,res)=>{
             res.end("data: [DONE]\n\n");
         }else{
             assert.equal(last.role,"tool");assert.equal(last.tool_call_id,"call_status");
+            assert.equal(body.messages.filter(m=>m.role==="user").length,1);
+            assert.equal(body.messages.find(m=>m.role==="user").content,"Inspect current circuit");
             assert.equal(JSON.parse(last.content).ok,true);
             res.writeHead(200,{"Content-Type":"application/json"});
             res.end(JSON.stringify({choices:[{message:{role:"assistant",content:"Proxy and tool verified"},finish_reason:"stop"}]}));
@@ -54,8 +56,13 @@ try{
     await page.waitForFunction(()=>!document.querySelector("#agent-send").disabled);
     await page.locator(".agent-settings summary").click();
     await page.locator("#agent-effort").selectOption("high");
+    await page.locator("#agent-rounds").fill("1");
     await page.locator("#agent-prompt").fill("Inspect current circuit");
     await page.locator("#agent-send").click();
+    await page.waitForFunction(()=>document.querySelector("#agent-status").textContent.includes("已暂停"));
+    assert.equal(calls,1);
+    await page.locator("#agent-rounds").fill("5");
+    await page.locator("#agent-resume").click();
     await page.getByText("Proxy and tool verified",{exact:true}).waitFor({timeout:20000});
     await page.waitForFunction(()=>document.querySelector("#agent-status").textContent.includes("已完成"));
     assert.equal(calls,2);
@@ -70,7 +77,7 @@ try{
     for(let i=0;i<100&&!abortObserved;i++)await new Promise(r=>setTimeout(r,50));
     assert.ok(abortObserved,"cancellation reached upstream");
     if(failure)throw failure;
-    console.log("Agent app proxy + UI PASS: SSE, tool roundtrip, JSON fallback, server-only key, cancellation");
+    console.log("Agent app proxy + UI PASS: SSE, tool roundtrip, preserved context after changing limits, JSON fallback, server-only key, cancellation");
 }finally{
     await browser?.close();
     app.closeAllConnections();upstream.closeAllConnections();
