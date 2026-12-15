@@ -870,9 +870,9 @@ export class Menus {
 
     // Load the built-in circuits list from the server and build the Circuits menu.
     // Uses fetch() instead of GWT's RequestBuilder.
-    getSetupList(openDefault: boolean): void {
+    getSetupList(openDefault: boolean): Promise<void> {
         const url = moduleBaseURL + 'setuplist.txt';
-        fetch(url)
+        return fetch(url)
             .then(r => {
                 if (!r.ok) {
                     CirSim.console("Can't load circuit list!");
@@ -880,14 +880,15 @@ export class Menus {
                 }
                 return r.text();
             })
-            .then(text => { if (text) this.processSetupList(text, openDefault); })
+            .then(async text => { if (text) await this.processSetupList(text, openDefault); })
             .catch(() => { CirSim.console("Can't load circuit list!"); });
     }
 
-    processSetupList(text: string, openDefault: boolean): void {
+    async processSetupList(text: string, openDefault: boolean): Promise<void> {
         const lines = text.split(/\r?\n/);
         const stack: Menu[] = [];
         const submenuStack: string[] = [""]; // submenu titles for palette circuit hints
+        let defaultLoad: Promise<void> | undefined;
         let currentMenu = new Menu(this.app);
         this.addTopItem(this.menuBarRow, Locale.LS("Circuits"), currentMenu);
         stack.push(currentMenu);
@@ -923,23 +924,25 @@ export class Menus {
                         app.startCircuit = file;
                         app.startLabel   = title;
                         if (openDefault && this.app.stopMessage == null)
-                            this.readSetupFile(app.startCircuit, app.startLabel);
+                            defaultLoad = this.readSetupFile(app.startCircuit, app.startLabel);
                     }
                 }
             }
         }
+        await defaultLoad;
     }
 
-    readSetupFile(str: string, title: string | null): void {
+    async readSetupFile(str: string, title: string | null): Promise<void> {
         console.log(str);
         (this.app as any).resetEditingContext?.();
         // don't avoid caching here, it's unnecessary and makes offline PWA's not work
         const url = moduleBaseURL + 'circuits/' + str;
-        (this.app as any).loader?.loadFileFromURL(url);
+        const loading = (this.app as any).loader?.loadFileFromURL(url);
         if (title != null)
             this.app.setCircuitTitle(title);
         this.app.unsavedChanges = false;
         this.app.savedFlag = true;
+        await loading;
     }
 
     // ---- Private helpers ----

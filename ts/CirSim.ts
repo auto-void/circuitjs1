@@ -292,7 +292,7 @@ export class CirSim {
             this.unsavedChanges = false;
         } else {
             if (this.stopMessage == null && this.startCircuitLink != null) {
-                this.loader.readCircuit("");
+                await this.loader.readCircuit("");
                 this.menus.getSetupList(false);
                 (window as any).ImportFromDropboxDialog?.setSim(this);
                 (window as any).ImportFromDropboxDialog?.doImportDropboxLink(this.startCircuitLink, false);
@@ -300,9 +300,11 @@ export class CirSim {
                 this.loader.readCircuit("");
                 if (this.stopMessage == null && this.startCircuit != null) {
                     this.menus.getSetupList(false);
-                    this.menus.readSetupFile(this.startCircuit, this.startLabel);
+                    await this.menus.readSetupFile(this.startCircuit, this.startLabel);
                 } else
-                    this.menus.getSetupList(true);
+                    // Do not expose the JS/Agent interface until the default circuit is loaded.
+                    // Otherwise its delayed import can overwrite edits made immediately after startup.
+                    await this.menus.getSetupList(true);
             }
         }
 
