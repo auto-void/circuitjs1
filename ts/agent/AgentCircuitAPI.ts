@@ -129,7 +129,7 @@ export class AgentCircuitAPI {
             return {requested,type,reviewed:true,xmlType:s.xml,structured:s.structured,parameters:s.parameters,pins:pinNames(type).map((name,index)=>({index,name})),dynamicPins:type==="VCVSElm"||type==="VCCSElm",behavior:s.behavior,additionalXmlAttributes:s.extra??{},commonXmlAttributes:{x:"four integer coordinates x1 y1 x2 y2",f:"native flag bitmask"},source:s.source};
         });
     }
-    validateCircuit(text:string,strict=true){requireCondition(typeof strict==="boolean","strict must be boolean");return validateCircuit(text,CirSim.xmlDumpTypeMap,strict);}
+    validateCircuit(text:string,strict=true){requireCondition(typeof strict==="boolean","strict must be boolean");return validateCircuit(text,CirSim.xmlDumpTypeMap,strict,name=>DiodeModel.registry.hasGlobal(name));}
     async addComponentsAsync(specs:ComponentSpec[],signal?:AbortSignal){
         this.editable();
         requireCondition(Array.isArray(specs)&&specs.length>0&&specs.length<=256,"Expected 1..256 components");
@@ -354,7 +354,31 @@ export class AgentCircuitAPI {
         const t0=this.app.sim.t,target=t0+duration;
         requireCondition(Number.isFinite(t0)&&target>t0,"Invalid simulation start/target");
         const run=new WaveRun("run_"+this.nextRun++,t0,target,readers.map(r=>r.meta),maxSamples);
-        const began=performance.now(),deadline=began+timeoutMs,profile=makeRunProfile(mode);
+        const began=performance.now(),wallBegan=Date.now(),profile=makeRunProfile(mode);
+        const elapsedWall=()=>Math.max(performance.now()-began,Date.now()-wallBegan);
+        const deadlineExceeded=()=>elapsedWall()>=timeoutMs;
+        const channel=mode==="fast"?new MessageChannel():null;
+        let wake:(()=>void)|null=null;
+        if(channel)channel.port1.onmessage=()=>{const w=wake;wake=null;w?.();};
+        let hiddenSince=document.hidden?elapsedWall():null;
+        profile.visibilityAtStart=document.visibilityState;
+        const visibilityChanged=()=>{
+            const now=elapsedWall();profile.visibilityChanges++;
+            if(hiddenSince!==null){profile.hiddenMs+=Math.max(0,now-hiddenSince);hiddenSince=null;}
+            if(document.hidden)hiddenSince=now;
+        };
+        const yieldBatch=async()=>{
+            const at=elapsedWall();
+            await new Promise<void>(resolve=>{
+                if(channel){wake=resolve;channel.port2.postMessage(0);}
+                else setTimeout(resolve,10);
+            });
+            const wait=Math.max(0,elapsedWall()-at);
+            profile.schedulerYields++;profile.schedulerWaitMs+=wait;
+            profile.maxSchedulerWaitMs=Math.max(profile.maxSchedulerWaitMs,wait);
+            if(wait>=1000)profile.longSchedulerWaits++;
+        };
+        document.addEventListener("visibilitychange",visibilityChanged);
         let reason="stopped",detail:string|null=null,done=false,nodes:unknown;
         const list=this.app.elmList,componentCount=list.length;
         this.busy=true;
@@ -373,7 +397,7 @@ export class AgentCircuitAPI {
                     profile.minAcceptedStep=Math.min(profile.minAcceptedStep,dt);profile.maxAcceptedStep=Math.max(profile.maxAcceptedStep,dt);
                     if(t>=target)stop("complete");
                     else if(run.count>=run.capacity)stop("sample_limit","Recorded sample capacity reached");
-                    else if(performance.now()>=deadline)stop("timeout","Wall-time limit reached");
+                    else if(deadlineExceeded())stop("timeout","Wall-time limit reached");
                 }catch(e){stop("capture_error",e instanceof Error?e.message:String(e));}
             };
             if(this.app.analyzeFlag)this.app.setStopElm(null,null);
@@ -382,20 +406,34 @@ export class AgentCircuitAPI {
                 if(this.app.stopMessage){reason="solver_error";detail=this.app.stopMessage;break;}
                 if(this.app.consoleExceptionOccurred){reason="solver_error";detail="Simulator reported an internal exception";break;}
                 if(!this.app.simIsRunning()){reason="stopped";break;}
-                if(performance.now()>=deadline){reason="timeout";detail="Wall-time limit reached";break;}
-                await new Promise<void>(resolve=>setTimeout(resolve,10));
+                if(deadlineExceeded()){reason="timeout";detail="Wall-time limit reached";break;}
+                if(mode==="fast"){
+                    // Sole owner of fast-run batches. UI interval and scheduled repaints
+                    // are prevented from entering the solver while this driver is active.
+                    try{this.app.ui.updateCircuit(true);}
+                    catch(e){reason="solver_error";detail=e instanceof Error?e.message:String(e);break;}
+                    if(done)break;
+                    if(this.app.stopMessage||this.app.consoleExceptionOccurred||!this.app.simIsRunning())continue;
+                    if(deadlineExceeded()){reason="timeout";detail="Wall-time limit reached";break;}
+                }
+                await yieldBatch();
             }
             if(this.app.stopMessage){reason="solver_error";detail=this.app.stopMessage;}
             if(this.app.consoleExceptionOccurred){reason="solver_error";detail=detail??"Simulator reported an internal exception";}
         }finally{
+            document.removeEventListener("visibilitychange",visibilityChanged);
+            if(hiddenSince!==null)profile.hiddenMs+=Math.max(0,elapsedWall()-hiddenSince);
+            profile.visibilityAtEnd=document.visibilityState;
+            if(channel){channel.port1.onmessage=null;channel.port1.close();channel.port2.close();}
+            wake=null;
             this.app.agentAcceptedStep=null;this.app.agentRunProfile=null;
             this.app.setSimRunning(false);this.busy=false;
         }
         this.runs.set(run.id,run);
         while(this.runs.size>3)this.runs.delete(this.runs.keys().next().value!);
-        const wallTimeMs=performance.now()-began,measurementStarted=performance.now(),measured=queries.map(q=>run.measure(q));
+        const wallTimeMs=elapsedWall(),measurementStarted=performance.now(),measured=queries.map(q=>run.measure(q));
         const performanceStats=summarizeProfile(profile,run.count,wallTimeMs,performance.now()-measurementStarted);
-        return {runId:run.id,reason,targetReached:reason==="complete",detail,startTime:run.start,targetTime:run.target,endTime:run.end,elapsed:run.end-run.start,acceptedSteps:run.count,wallTimeMs,performance:performanceStats,signals:run.signals,measurements:measured,rawDataAvailable:run.count>0,retention:"last 3 runs in current browser page",...this.status()};
+        return {runId:run.id,reason,targetReached:reason==="complete",detail,startTime:run.start,targetTime:run.target,endTime:run.end,elapsed:run.end-run.start,acceptedSteps:run.count,wallTimeMs,continuation:{remainingSeconds:Math.max(0,target-this.app.sim.t),canContinueLive:["timeout","sample_limit","stopped"].includes(reason)&&!this.app.stopMessage&&!this.app.consoleExceptionOccurred&&!this.app.analyzeFlag&&!this.app.sim.needsStamp&&Math.abs(this.app.sim.t-run.end)<=Math.max(1e-13,Math.abs(run.end)*1e-10),note:"Continue with start:continue and remaining duration only if the same live circuit and solver state are unchanged. New run has its own measurement windows; raw archives are not merged. Not a persistent checkpoint."},performance:performanceStats,signals:run.signals,measurements:measured,rawDataAvailable:run.count>0,retention:"last 3 runs in current browser page",...this.status()};
     }
     private getRun(id:string){
         const r=this.runs.get(id);requireCondition(r,"Unknown or evicted waveform run: "+id);return r;
@@ -436,7 +474,7 @@ export class AgentCircuitAPI {
     }
     publicAPI() {
         return {
-            version: 4,
+            version: 5,
             status: () => this.status(),
             getCircuit: () => this.app.dumpCircuit(),
             loadCircuit: (text: string,validation?:ValidationMode) => this.loadCircuit(text,validation),

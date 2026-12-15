@@ -84,11 +84,11 @@ function xmlValue(rule:Rule,s:string):unknown{
     if(!/^[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?$/.test(s.trim()))return NaN;
     return Number(s);
 }
-export function validateCircuit(text:unknown,registered:ReadonlyMap<string,string>,strict=true){
+export function validateCircuit(text:unknown,registered:ReadonlyMap<string,string>,strict=true,hasGlobalDiode?:(name:string)=>boolean){
     const issues:Issue[]=[];let checkedElements=0,unreviewedElements=0,totalElements=0,errorCount=0,warningCount=0;
     const push=(severity:Issue["severity"],code:string,tag:string,message:string,element?:number,attribute?:string)=>{if(severity==="error")errorCount++;else warningCount++;const issue={severity,code,tag,message,element,attribute};if(issues.length<200)issues.push(issue);else if(severity==="error"){const index=issues.findIndex(i=>i.severity==="warning");if(index>=0)issues[index]=issue;}};
     // Keep coverage and validity separate; strict mode refuses unsupported schemas.
-    const report=(format:string)=>({format,valid:errorCount===0,fullyCovered:format==="xml"&&unreviewedElements===0&&errorCount===0,errorCount,warningCount,issuesTruncated:errorCount+warningCount>issues.length,strict,checkedElements,unreviewedElements,totalElements,circuitModified:false,issues,limitations:"Schema preflight only; not a solver, electrical-rule check, or guarantee of model existence. Element indexes are 1-based direct XML children."});
+    const report=(format:string)=>({format,valid:errorCount===0,fullyCovered:format==="xml"&&unreviewedElements===0&&errorCount===0,errorCount,warningCount,issuesTruncated:errorCount+warningCount>issues.length,strict,checkedElements,unreviewedElements,totalElements,circuitModified:false,issues,limitations:"Schema preflight only; not a solver, electrical-rule check, or complete model-reference validation. Explicit diode model names are checked against global registry and earlier local definitions when available. Element indexes are 1-based direct XML children."});
     if(typeof text!=="string"||text.length>2_000_000||!text.trim()){push("error","INVALID_INPUT","cir","Expected nonempty circuit text <=2 MB");return report("unknown");}
     if(/^\s*\$/.test(text)){unreviewedElements++;push(strict?"error":"warning","LEGACY_UNVALIDATED","legacy","Legacy numeric dump types and positional tokens cannot be strictly checked; prefer XML.");return report("legacy");}
     if(/<!DOCTYPE|<!ENTITY/i.test(text)){push("error","UNSUPPORTED_DECLARATION","cir","DOCTYPE and ENTITY are not allowed");return report("xml");}
@@ -111,9 +111,11 @@ export function validateCircuit(text:unknown,registered:ReadonlyMap<string,strin
     if(ts&&mts&&Number(mts)>Number(ts))push("error","INVALID_TIMESTEP","cir","mts must not exceed ts",undefined,"mts");
     const children=Array.from(root.children);totalElements=children.length;
     if(children.length>10000){push("error","TOO_MANY_ELEMENTS","cir","Maximum 10000 direct XML children");return report("xml");}
+    const definedDiodes=new Set<string>();
     for(let i=0;i<children.length;i++){
         const el=children[i],tag=el.tagName,idx=i+1,s=Object.hasOwn(byXml,tag)?byXml[tag]:undefined;
-        if(tag==="dm"){checkedElements++;checkAttrs(el,modelDm,idx);if(!el.getAttribute("nm")?.trim())push("error","MISSING_MODEL_NAME",tag,"Diode model requires nm",idx,"nm");continue;}
+        if(tag==="dm"){checkedElements++;checkAttrs(el,modelDm,idx);const name=el.getAttribute("nm");if(!name?.trim())push("error","MISSING_MODEL_NAME",tag,"Diode model requires nm",idx,"nm");else definedDiodes.add(name);continue;}
+        if(["d","z","LED"].includes(tag)&&el.hasAttribute("mo")&&hasGlobalDiode){const name=el.getAttribute("mo")!;if(!definedDiodes.has(name)&&!hasGlobalDiode(name))push("error","UNKNOWN_DIODE_MODEL",tag,"Unknown diode model "+name+"; query describe_component dm for registered models or define dm before use. Current circuit local models are cleared on replacement.",idx,"mo");}
         if(auxTags.has(tag)){unreviewedElements++;push(strict?"error":"warning","UNREVIEWED_AUXILIARY",tag,"Native auxiliary/model element not covered by schema",idx);continue;}
         if(!registered.has(tag)){push("error","UNKNOWN_ELEMENT",tag,"Unknown native XML element type",idx);continue;}
         const coords=el.getAttribute("x")?.split(" ");

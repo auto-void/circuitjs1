@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { AgentRuntime, compactMessages, validateSnapshot, type Message, type AgentEvent, type ToolDefinition } from "./AgentRuntime";
+import { AgentRuntime, compactMessages, compactCircuitHistory, readArchivedMessage, validateSnapshot, type Message, type AgentEvent, type ToolDefinition } from "./AgentRuntime";
 
 const tools:ToolDefinition[]=[{type:"function",function:{name:"probe",description:"probe",parameters:{type:"object"}}}];
 const response=(deltas:unknown[])=>new Response(deltas.map(d=>"data: "+JSON.stringify(d)+"\r\n\r\n").join("")+"data: [DONE]\r\n\r\n",{headers:{"content-type":"text/event-stream"}});
@@ -162,6 +162,24 @@ describe("Agent runtime",()=>{
         expect(JSON.parse(compactMessages(h,2)[1].content!).duplicate_of).toBe("b");
         expect(h[1].content).toBe(value);
         expect(compactMessages(h,2)[3].content).toBe(value);
+    });
+    it("archives old bulky XML and snapshots without changing original history or measurement feedback",()=>{
+        const xml="<cir>"+'<r x="0 0 64 0" r="10"/>'.repeat(400)+"</cir>";
+        const call=(id:string,name:string,args:object):Message=>({role:"assistant",content:null,reasoning_content:"keep reasoning",tool_calls:[{id,type:"function",function:{name,arguments:JSON.stringify(args)}}]});
+        const result=(id:string,data:unknown,ok=true):Message=>({role:"tool",tool_call_id:id,content:JSON.stringify({ok,data})});
+        const h:Message[]=[{role:"user",content:"design"},call("a","load_circuit",{text:xml}),result("a",{count:400}),call("b","get_circuit",{}),result("b",xml),call("m","simulate_transient",{}),result("m",{measurements:[{mean:5}],extra:"x".repeat(5000)}),call("e","get_circuit",{}),result("e","error"+"x".repeat(5000),false),call("c","load_circuit",{text:xml+" "}),result("c",{count:400}),call("d","get_circuit",{}),result("d",xml+" ")];
+        const original=JSON.stringify(h),compact=compactCircuitHistory(h,2);
+        expect(JSON.stringify(h)).toBe(original);
+        expect(compact.map(m=>m.role)).toEqual(h.map(m=>m.role));
+        expect(compact[1].reasoning_content).toBe("keep reasoning");
+        expect(compact[1].tool_calls![0].id).toBe("a");
+        expect(JSON.parse(compact[1].tool_calls![0].function.arguments).text).toContain("read_history index 1");
+        expect(JSON.parse(compact[4].content!).archive_index).toBe(4);
+        expect(compact[6]).toEqual(h[6]);expect(compact[8]).toEqual(h[8]);expect(compact[9]).toEqual(h[9]);expect(compact[12]).toEqual(h[12]);
+        const part=readArchivedMessage(h,{index:4,limit:300});
+        expect(part.text).toBe(JSON.stringify(h[4]).slice(0,300));expect(part.nextOffset).toBe(300);
+        expect(readArchivedMessage(h,{index:4,offset:300,limit:24000}).text).toBe(JSON.stringify(h[4]).slice(300));
+        expect(()=>readArchivedMessage(h,{index:0})).toThrow();
     });
     it("accepts reported usage and updates execution budget while active",async()=>{
         let n=0;const events:AgentEvent[]=[];

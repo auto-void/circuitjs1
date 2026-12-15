@@ -85,13 +85,30 @@ try {
         check(Math.abs(acMetrics.rms-Math.SQRT1_2)<.025&&Math.abs(acMetrics.frequency-1000)<15&&Math.abs(acMetrics.peakToPeak-2)<.05&&Math.abs(acMetrics.dutyCycle-.5)<.025,JSON.stringify(acMetrics));
         // Same fixed-step sine fixture in both execution modes; validate measurements, not a flaky speed threshold.
         const fastAc=await a.simulateTransient({duration:.006,start:"reset",mode:"fast",signals:[sig],measurements:[{signal:sig,window:[.001,.005],threshold:0,metrics:["mean","rms","frequency","dutyCycle","peakToPeak"]}]});
-        check(fastAc.targetReached&&fastAc.performance.mode==="fast"&&fastAc.performance.solverBatches>0&&fastAc.performance.solverIterations>=fastAc.acceptedSteps&&fastAc.performance.acceptedStepsPerSecond>0,"fast profile");
+        check(fastAc.targetReached&&fastAc.performance.scheduler==="message_channel"&&fastAc.performance.mode==="fast"&&fastAc.performance.solverBatches>0&&fastAc.performance.solverIterations>=fastAc.acceptedSteps&&fastAc.performance.acceptedStepsPerSecond>0,"fast profile");
         check(fastAc.acceptedSteps===ac.acceptedSteps&&Math.abs(fastAc.measurements[0].values.rms-acMetrics.rms)<1e-9&&Math.abs(fastAc.measurements[0].values.frequency-acMetrics.frequency)<1e-6,"fixed-step fast/interactive equivalence");
+        // Timer-free fast driver must keep making progress even if setInterval
+        // is disabled after initialization, and yield between bounded batches.
+        const savedInterval=window.setInterval;
+        window.setInterval=()=>{throw Error("fast driver must not schedule UI interval");};
+        let timerFree;
+        try{timerFree=await a.simulateTransient({duration:.01,start:"reset",mode:"fast",signals:[sig]});}
+        finally{window.setInterval=savedInterval;}
+        check(timerFree.targetReached&&timerFree.performance.scheduler==="message_channel","independent fast driver");
+        const capped=await a.simulateTransient({duration:.001,start:"reset",mode:"fast",signals:[sig],maxSamples:10});
+        check(capped.reason==="sample_limit"&&capped.continuation.canContinueLive&&capped.continuation.remainingSeconds>0,"continuation metadata");
+        const resumedFast=await a.simulateTransient({duration:capped.continuation.remainingSeconds,start:"continue",mode:"fast",signals:[sig]});
+        check(resumedFast.targetReached&&Math.abs(resumedFast.startTime-capped.endTime)<1e-13,"partial live continuation");
         // Knowledge is source-reviewed, not guessed; validation must not mutate the circuit.
         const descriptions=a.describeComponents(["ComparatorElm","as2","ln","VCVS"]);
         check(descriptions[0].pins[2].name.includes("open collector")&&descriptions[1].pins[3].name==="control"&&descriptions[2].parameters.label.xml==="te","verified knowledge");
         check(a.describeExpressionLanguage("select(a-b,0,5)").validation.syntaxValid,"valid native expression");
         check(!a.describeExpressionLanguage("integ(a)").validation.syntaxValid,"unsupported expression");
+        const missingDiode=a.validateCircuit('<cir><d x="0 0 64 0" mo="nonexistent_test_model_0981"/></cir>',false);
+        check(!missingDiode.valid&&missingDiode.issues.some(i=>i.code==="UNKNOWN_DIODE_MODEL"),"unknown diode model rejected");
+        check(a.validateCircuit('<cir><d x="0 0 64 0" mo="1N4148"/></cir>').valid,"built-in model accepted");
+        check(a.validateCircuit('<cir><dm nm="test_local_diode" is="1e-9" rs="0.02" n="1.1"/><d x="0 0 64 0" mo="test_local_diode"/></cir>').valid,"preceding local model accepted");
+        check(!a.validateCircuit('<cir><d x="0 0 64 0" mo="test_local_diode"/><dm nm="test_local_diode" is="1e-9" rs="0.02" n="1.1"/></cir>').valid,"forward diode model reference rejected");
         const oldCircuit=a.getCircuit();
         const invalid='<cir ts="1e-6"><c x="0 0 64 0" cap="1e-6"/><ln x="64 0 112 0" name="OUT"/><r x="0 0 0 64" r="1oops"/></cir>';
         const pre=a.validateCircuit(invalid);
@@ -146,7 +163,7 @@ try {
         a.updateComponent(switchSource.id,{maxVoltage:0});
         const off=await a.simulateTransient({duration:.001,mode:"fast",signals:[swSig],measurements:[{signal:swSig,metrics:["mean","min","max"]}]});
         check(off.targetReached&&["mean","min","max"].every(k=>Math.abs(off.measurements[0].values[k]-5/1000090)<1e-8),"off leakage and transition "+JSON.stringify(off.measurements));
-        return {first,second,count,dc:run3.measurements[0].values,ac:acMetrics,knowledge:"PASS",validation:"PASS",complexEdit:"PASS",preview:"PASS",switchPower:"PASS",interactive:ac.performance,fast:fastAc.performance};
+        return {first,second,count,dc:run3.measurements[0].values,ac:acMetrics,knowledge:"PASS",validation:"PASS",complexEdit:"PASS",preview:"PASS",switchPower:"PASS",timerFree:"PASS",continuation:"PASS",diodeModels:"PASS",interactive:ac.performance,fast:fastAc.performance};
     })()`);
     console.log("Agent bridge smoke PASS", result);
 } finally {

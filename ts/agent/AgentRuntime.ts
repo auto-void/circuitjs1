@@ -34,18 +34,72 @@ export function validateSnapshot(value:unknown):RuntimeSnapshot {
     check(value.taskOpen||pending.length===0,"Invalid completed task");
     return JSON.parse(JSON.stringify(value)) as RuntimeSnapshot;
 }
-// Only identical old read-only results are compacted; the original history is retained.
+// Exactly identical old read-only results can be deduplicated; the original history is retained.
 export function compactMessages(history:Message[],keep=24):Message[] {
     const seen=new Map<string,string>();
     const names=new Map<string,string>();
     for(const m of history)for(const c of m.tool_calls??[])names.set(c.id,c.function.name);
     return history.map((m,i)=>({m,i})).reverse().map(({m,i})=>{
-        if(m.role!=="tool"||!m.content||m.content.length<512||!["catalog","get_circuit","list_components"].includes(names.get(m.tool_call_id!)??""))return m;
+        if(m.role!=="tool"||!m.content||m.content.length<512||!["catalog","get_circuit","list_components","describe_component","describe_expression_language","preview_components"].includes(names.get(m.tool_call_id!)??""))return m;
         const key=names.get(m.tool_call_id!)+"\n"+m.content;
         const later=seen.get(key);
-        if(i<history.length-keep&&later)return {...m,content:JSON.stringify({duplicate_of:later,note:"Exactly identical to the later tool result with this call ID; original archived locally."})};
+        if(i<history.length-keep&&later)return {...m,content:JSON.stringify({duplicate_of:later,archive_index:i,note:"Exactly identical to the later tool result with this call ID; original archived locally."})};
         seen.set(key,m.tool_call_id!);return m;
     }).reverse();
+}
+// Preserve message order, roles, tool IDs, reasoning fields and all measurements.
+// Compact only old bulky snapshots and old full XML arguments. Exact originals
+// remain in the runtime history and session export, addressable by message index.
+export function compactCircuitHistory(history:Message[],keep=24):Message[]{
+    const out=compactMessages(history,keep),cutoff=Math.max(0,history.length-keep);
+    const results=new Map<number,string>(),calls=new Map<string,string>();
+    const lastResult=new Map<string,number>(),lastXml=new Map<string,number>();
+    for(let i=0;i<history.length;i++){
+        const m=history[i];
+        for(const c of m.tool_calls??[]){
+            calls.set(c.id,c.function.name);
+            if(c.function.name==="load_circuit"||c.function.name==="validate_circuit")lastXml.set(c.function.name,i);
+        }
+        if(m.role==="tool"){
+            const name=calls.get(m.tool_call_id??"")??"";
+            results.set(i,name);
+            try{if(JSON.parse(m.content??"null")?.ok===true)lastResult.set(name,i);}catch{}
+        }
+    }
+    for(let i=0;i<cutoff;i++){
+        const m=history[i],name=results.get(i)??"";
+        if(m.role==="tool"&&m.content&&m.content.length>4096&&out[i].content===m.content&&["get_circuit","list_components","preview_components","get_waveform","read_history"].includes(name)&&(lastResult.get(name)??-1)>i){
+            try{
+                const r=JSON.parse(m.content);
+                if(r.ok!==true)continue;
+                out[i]={...m,content:JSON.stringify({ok:true,archived:true,archive_index:i,tool:name,originalCharacters:m.content.length,note:"Older successful snapshot omitted from transmitted context; not a new reading. Use read_history(index) to retrieve exact original. Measurements and errors are retained."})};
+            }catch{}
+        }
+        if(m.role==="assistant"&&m.tool_calls){
+            const changed=m.tool_calls.map(c=>{
+                if(!["load_circuit","validate_circuit"].includes(c.function.name)||(lastXml.get(c.function.name)??-1)<=i||c.function.arguments.length<=4096)return c;
+                try{
+                    const args=JSON.parse(c.function.arguments);
+                    if(typeof args.text!=="string")return c;
+                    return {...c,function:{...c.function,arguments:JSON.stringify({...args,text:"[Archived historical XML, "+args.text.length+" characters; read_history index "+i+". Do not execute this placeholder.]"})}};
+                }catch{return c;}
+            });
+            if(changed.some((c,j)=>c!==m.tool_calls![j]))out[i]={...m,tool_calls:changed};
+        }
+    }
+    return out;
+}
+export function readArchivedMessage(history:Message[],args:Record<string,unknown>){
+    const index=Number(args.index),offset=args.offset===undefined?0:Number(args.offset),limit=args.limit===undefined?12000:Number(args.limit);
+    check(typeof args.index==="number"&&Number.isInteger(index)&&index>=0&&index<history.length,"Invalid history index");
+    check((args.offset===undefined||typeof args.offset==="number")&&Number.isInteger(offset)&&offset>=0,"Invalid history offset");
+    check((args.limit===undefined||typeof args.limit==="number")&&Number.isInteger(limit)&&limit>=1&&limit<=24000,"History limit must be 1..24000 characters");
+    const m=history[index];
+    check(m.role==="tool"||m.role==="assistant","Only archived tool results and assistant messages can be read");
+    const raw=JSON.stringify(m);
+    check(offset<=raw.length,"History offset exceeds message length");
+    const end=Math.min(raw.length,offset+limit);
+    return {index,role:m.role,encoding:"JSON message string, UTF-16 offsets",offset,totalCharacters:raw.length,nextOffset:end<raw.length?end:null,text:raw.slice(offset,end)};
 }
 function decodeModelPacket(data:string):any {
     if(data.trim().toLowerCase()==="invalid token")throw Error("飞牛登录令牌已失效。请在另一个标签页重新登录飞牛，再点击继续执行；不要刷新当前页面。");
@@ -224,7 +278,7 @@ export class AgentRuntime {
                             check(isObject(args),"Tool arguments must be an object");
                             emit({type:"tool_start",id,name,arguments:args});
                             check(this.tools.some(t=>t.function.name===name),"Unknown tool: "+name);
-                            result={ok:true,data:await this.execute(name,args,signal)};
+                            result={ok:true,data:name==="read_history"?readArchivedMessage(this.history,args):await this.execute(name,args,signal)};
                         }catch(e){
                             result={ok:false,error:signal.aborted?"Tool interrupted; inspect current circuit before retrying: "+(e instanceof Error?e.message:String(e)):e instanceof Error?e.message:String(e)};
                         }
@@ -249,7 +303,7 @@ export class AgentRuntime {
                 round++;this.totalRounds++;
                 emit({type:"checkpoint"});
                 emit({type:"round",round:this.totalRounds});
-                const request={model:this.config.model,stream:true,messages:[{role:"system",content:(this.config.system??"You are a circuit design agent. Inspect the current circuit, use tools to build or modify it, simulate and verify against the user's requirements. Never claim verification without measurements. Prefer simulate_transient with measurement windows and archived measure/get_waveform for time-domain tests, and read_signals for compact snapshots. For long captures prefer mode fast; it removes realtime display throttling without changing solver equations. Use preview_components instead of adding disposable geometry probes. For switch terminal current use I(id.pin); positive into the element. Inspect targetReached and metric validity; a tool call succeeding does not imply simulation or design passed. Use describe_component for unfamiliar elements and describe_expression_language for behavioral expressions; prefer reviewed structured edits, validate XML before full imports, inspect actual pin coordinates and loaded parameter values, and use list_components field projection to keep tool results compact. Use zero-based pin indices and SI units. Component IDs are invalid after full imports. Preserve existing work unless asked to replace it.")+(this.restored?" A saved XML snapshot was restored; old component IDs and instantaneous simulation values may no longer be valid. Inspect the live circuit before editing or measuring.": "")},...(this.config.compactHistory===false?this.history:compactMessages(this.history))],tools:this.tools,tool_choice:"auto",parallel_tool_calls:false,...(this.config.requestUsage?{stream_options:{include_usage:true}}:{}),...(this.config.reasoningEffort?{reasoning_effort:this.config.reasoningEffort}:{})};
+                const request={model:this.config.model,stream:true,messages:[{role:"system",content:(this.config.system??"You are a circuit design agent. Inspect the current circuit, use tools to build or modify it, simulate and verify against the user's requirements. Never claim verification without measurements. Prefer simulate_transient with measurement windows and archived measure/get_waveform for time-domain tests, and read_signals for compact snapshots. For long captures prefer mode fast; it uses cooperative message-driven solver batches instead of the UI interval. Browser suspension may still delay execution; inspect performance and continuation fields. After a timeout continue only from unchanged live state, using remaining duration. Avoid repeating full XML validation before load_circuit when compatible preflight is sufficient. Old bulky history snapshots may be archived; use read_history with archive_index or the index stated in the XML placeholder to retrieve exact original, or inspect live state. Never execute archived placeholders. Use preview_components instead of adding disposable geometry probes. For switch terminal current use I(id.pin); positive into the element. Inspect targetReached and metric validity; a tool call succeeding does not imply simulation or design passed. Use describe_component for unfamiliar elements and describe_expression_language for behavioral expressions; prefer reviewed structured edits, validate XML before full imports, inspect actual pin coordinates and loaded parameter values, and use list_components field projection to keep tool results compact. Use zero-based pin indices and SI units. Component IDs are invalid after full imports. Preserve existing work unless asked to replace it.")+(this.restored?" A saved XML snapshot was restored; old component IDs and instantaneous simulation values may no longer be valid. Inspect the live circuit before editing or measuring.": "")},...(this.config.compactHistory===false?this.history:this.tools.some(t=>t.function.name==="read_history")?compactCircuitHistory(this.history):compactMessages(this.history))],tools:this.tools,tool_choice:"auto",parallel_tool_calls:false,...(this.config.requestUsage?{stream_options:{include_usage:true}}:{}),...(this.config.reasoningEffort?{reasoning_effort:this.config.reasoningEffort}:{})};
                 const roundStarted=performance.now();
                 const body=JSON.stringify({...request,...(this.config.csrfToken?{csrf_token:this.config.csrfToken}:{})});
                 check(new TextEncoder().encode(body).byteLength<=8*1024*1024,"会话请求超过 8 MiB；请导出完整记录，再开启新对话继续当前电路。");

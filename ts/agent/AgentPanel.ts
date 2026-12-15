@@ -38,7 +38,7 @@ export function mountAgentPanel(api:API){
     const timeout=element("input");timeout.type="number";timeout.min="1";timeout.max="120";timeout.value="30";
     const usage=element("input");usage.type="checkbox";usage.title="仅在 CPA 支持 stream_options 时启用";
     const compact=element("input");compact.type="checkbox";compact.checked=true;
-    settings.append(field("请求 Token 用量",usage),field("重复结果去重",compact));
+    settings.append(field("请求 Token 用量",usage),field("压缩旧工具上下文",compact));
     settings.append(field("模型",model),field("推理强度",effort),field("本次执行轮数",rounds),field("本次工具调用上限",calls),field("单轮超时（分钟）",timeout));
     const log=element("div",undefined,"agent-log");log.id="agent-log";log.setAttribute("role","log");log.tabIndex=0;log.setAttribute("aria-label","Agent 对话记录");
     log.append(element("div","描述电路目标，或要求检查、修改当前电路。Agent 可以直接操作仿真器。","agent-hint"));

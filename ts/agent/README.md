@@ -17,7 +17,7 @@ CI: existing baseline, native bridge, multi-round integration, and a real local 
 
 ## fnOS Alpha
 
-Build with `python3 packaging/fnos/build_fpk.py` from the repository root after building `ts/dist`. CI uploads `CircuitJSAgent_0.1.8_x86.fpk` as `CircuitJSAgent-fnOS-alpha`. Requires fnOS >= 1.1.31 and nodejs_v22. Uses `/app/CircuitJSAgent/`, separate from existing apps; enter CPA settings in the fnOS wizard. Gateway-mode API requires fnOS forwarded user identity. The simulated gateway test does not replace real fnOS installation verification. Save circuit files before restarting. The local Unix socket mode matches the original package (0666); do not treat local clients with socket access as untrusted. No external TCP listener in the FPK.
+Build with `python3 packaging/fnos/build_fpk.py` from the repository root after building `ts/dist`. CI uploads `CircuitJSAgent_0.1.9_x86.fpk` as `CircuitJSAgent-fnOS-alpha`. Requires fnOS >= 1.1.31 and nodejs_v22. Uses `/app/CircuitJSAgent/`, separate from existing apps; enter CPA settings in the fnOS wizard. Gateway-mode API requires fnOS forwarded user identity. The simulated gateway test does not replace real fnOS installation verification. Save circuit files before restarting. The local Unix socket mode matches the original package (0666); do not treat local clients with socket access as untrusted. No external TCP listener in the FPK.
 
 Packaging note: fnOS FPK is a gzip-compressed tar archive containing a second gzip-compressed app.tgz. Alpha 0.1.0 incorrectly used an uncompressed outer tar. The builder now always writes gzip archives and CI checks the exact magic bytes and runs gzip -t before extraction.
 
@@ -56,3 +56,12 @@ Saved session JSON includes elapsed, completed model-round and tool timings, rep
 ### Analog switch convergence correction
 
 A switch changing its open state during nonlinear iteration must invalidate the previous solution. Both SPST and SPDT switches now mark the solver unconverged on state changes, preventing acceptance of voltages from the previous conductance. The SPST cold-start and off-transition regression checks mean and extrema without discarding the first sample. This is a native solver correctness fix, applied in both run modes; it may change switching-edge behavior compared with older versions.
+
+
+## Cooperative driver and historical context (0.1.9)
+
+Fast transient runs own their solver batches and cooperatively yield through MessageChannel instead of the UI setInterval and polling timers. The normal UI timer is stopped during fast captures and ordinary repaint callbacks cannot enter the solver while the driver owns it. Native analysis/stamping, scope data, accepted-step hooks, 30 ms batch budget and final drawing are retained. Browser freezing/suspension can still delay or stop any main-thread JavaScript; wall-clock deadline checks run at batch boundaries and accepted steps, not while suspended or inside an uninterruptible solver step. Profiles report observed page visibility changes, hidden elapsed time, scheduler yield count/wait/max/long waits. Interactive yield wait overlaps UI work and is not CPU idle. Partial results expose remaining duration and advisory live continuation eligibility, not persistent checkpoints; new capture windows do not merge raw samples.
+
+The existing context compaction checkbox now also archives selected old large circuit snapshots, lists, previews, waveforms and superseded XML arguments in transmitted context, retaining exact originals in the runtime/session. Tool ordering, IDs, assistant reasoning, user instructions, measurement results and errors are retained. Recent messages and latest per-tool successful snapshot stay available. read_history retrieves paginated original message JSON by zero-based archive index, without replay. Disable compaction for exact original context. No claim of a fixed token reduction.
+
+Explicit top-level diode model references (d/z/LED) are checked against global model names and preceding dm definitions during preflight, including compatible mode. Current local registry entries cannot satisfy a replacement import unless defined in the new XML. Other model families/nested references remain outside this check. Batch editing and testbench automation remain deferred.

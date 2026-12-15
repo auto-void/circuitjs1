@@ -865,7 +865,8 @@ export class UIManager {
             this.app.simRunning = true;
             this.runStopButton.innerHTML = '<strong>RUN</strong>&nbsp;/&nbsp;Stop';
             this.runStopButton.className = 'topButton';
-            this.app.timer.scheduleRepeating(this.app.FASTTIMER);
+            if(this.app.agentRunProfile?.mode==="fast")this.app.timer.cancel();
+            else this.app.timer.scheduleRepeating(this.app.FASTTIMER);
         } else {
             this.app.simRunning = false;
             this.runStopButton.innerHTML = 'Run&nbsp;/&nbsp;<strong>STOP</strong>';
@@ -893,8 +894,9 @@ export class UIManager {
 
     // ---- Drawing/Display ----
 
-    updateCircuit(): void {
+    updateCircuit(agentDriven=false): void {
         const profile=this.app.agentRunProfile;
+        if(profile?.mode==="fast"&&!agentDriven)return;
         if(profile)profile.frames++;
         const perfmon = new PerfMonitor();
         perfmon.startContext("updateCircuit()");
