@@ -114,6 +114,8 @@ export class CirSim {
     scopeManager: ScopeManager = null;
     loader: any = null;      // CircuitLoader
     jsInterface: any = null;
+    // Agent-only callback at accepted solver steps, separate from public ontimestep.
+    agentAcceptedStep: (()=>void)|null=null;
 
     analyzeFlag: boolean = false;
     savedFlag: boolean = false;
@@ -352,6 +354,7 @@ export class CirSim {
     getBackgroundColor(): any { return this.ui.getBackgroundColor(); }
 
     onTimeStep(): void {
+        this.agentAcceptedStep?.();
         this.scopeManager.timeStep();
         this.jsInterface?.callTimeStepHook();
     }

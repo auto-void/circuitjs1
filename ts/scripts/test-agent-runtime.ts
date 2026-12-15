@@ -36,9 +36,9 @@ try {
                 }
                 case 3:
                     for(const m of req.messages.slice(-3))assert.equal(JSON.parse(m.content).ok,true);
-                    delta={tool_calls:[call("simulate",{duration:0.001,timeoutMs:15000})]};break;
+                    delta={tool_calls:[call("simulate_transient",{duration:.001,timeoutMs:15000,signals:["V(VOUT)"],measurements:[{signal:"V(VOUT)",metrics:["mean","rms"]}]})]};break;
                 case 4:
-                    assert.equal(prev().reason,"complete");
+                    assert.equal(prev().reason,"complete");assert.ok(Math.abs(prev().measurements[0].values.mean-2.5)<.02);
                     delta={tool_calls:[call("list_components",{ids:[ids[2]]})]};break;
                 case 5:
                     assert.ok(Math.abs(prev()[0].ports[0].voltage-2.5)<0.02);

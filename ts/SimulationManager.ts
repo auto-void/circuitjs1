@@ -1662,7 +1662,7 @@ export class SimulationManager {
 	if (fixedSteps === 0 && 1000 >= steprate * (tm - this.lastIterTime) && !didAnalyze)
 	    return;
 
-	const delayWireProcessing = this.app.scopeManager.canDelayWireProcessing();
+	const delayWireProcessing = !this.app.agentAcceptedStep && this.app.scopeManager.canDelayWireProcessing();
 
 	const timeStepCountAtFrameStart = this.timeStepCount;
 

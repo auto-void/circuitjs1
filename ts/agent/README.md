@@ -17,7 +17,7 @@ CI: existing baseline, native bridge, multi-round integration, and a real local 
 
 ## fnOS Alpha
 
-Build with `python3 packaging/fnos/build_fpk.py` from the repository root after building `ts/dist`. CI uploads `CircuitJSAgent_0.1.5_x86.fpk` as `CircuitJSAgent-fnOS-alpha`. Requires fnOS >= 1.1.31 and nodejs_v22. Uses `/app/CircuitJSAgent/`, separate from existing apps; enter CPA settings in the fnOS wizard. Gateway-mode API requires fnOS forwarded user identity. The simulated gateway test does not replace real fnOS installation verification. Save circuit files before restarting. The local Unix socket mode matches the original package (0666); do not treat local clients with socket access as untrusted. No external TCP listener in the FPK.
+Build with `python3 packaging/fnos/build_fpk.py` from the repository root after building `ts/dist`. CI uploads `CircuitJSAgent_0.1.6_x86.fpk` as `CircuitJSAgent-fnOS-alpha`. Requires fnOS >= 1.1.31 and nodejs_v22. Uses `/app/CircuitJSAgent/`, separate from existing apps; enter CPA settings in the fnOS wizard. Gateway-mode API requires fnOS forwarded user identity. The simulated gateway test does not replace real fnOS installation verification. Save circuit files before restarting. The local Unix socket mode matches the original package (0666); do not treat local clients with socket access as untrusted. No external TCP listener in the FPK.
 
 Packaging note: fnOS FPK is a gzip-compressed tar archive containing a second gzip-compressed app.tgz. Alpha 0.1.0 incorrectly used an uncompressed outer tar. The builder now always writes gzip archives and CI checks the exact magic bytes and runs gzip -t before extraction.
 
@@ -26,3 +26,11 @@ Gateway mode uses a process-local CSRF token returned only by the authenticated 
 CI publishes a prerelease with the raw FPK after successful tests. Existing releases are not overwritten. Download from GitHub Releases, or use the CI artifact fallback.
 
 Native Ctrl+C / Cmd+C on selected Agent conversation text is reserved for the browser, even when the keyboard event targets BODY; editor copy is unchanged without a selection in the panel.
+
+
+## Native transient acquisition (0.1.6)
+
+- `simulate_transient`: relative duration; reset or continue; capture 1–16 named scalar voltage, differential pin voltage, native two-terminal current/power signals; optional absolute-time measurement windows. Accepted solver steps, not frame polls. Stops at first accepted step at/after target, timeout, cancellation, error or sample capacity. Explicit maxTimeStep persists. No extra measurement elements.
+- `read_signals`: compact latest valid solver values. `reset_simulation`: native reset, no import or ID change.
+- `measure` and `get_waveform`: query last three run IDs in current page, even after circuit edits; not persisted in session exports. Default 250000 samples; maximum 1000000 and 32 MiB per run, last three kept. Min/max downsampling preserves extrema per index bucket, not continuous-time peaks.
+- SI units. Mean/RMS use actual accepted-step durations (right-endpoint hold). Extrema and edges are based on accepted samples; no claim about unsampled extrema. Frequency uses rising-edge intervals; dutyCycle is fraction. Settling time is relative to window start and verified only within recorded window; tolerance and overshoot/undershoot in absolute signal units. Partial run windows outside captured range are invalid. Metrics without enough samples/crossings return null. Multi-terminal current, FFT, true AC analysis, testbench event scheduling and batch sweeps are not implemented here.

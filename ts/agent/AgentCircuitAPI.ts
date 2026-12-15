@@ -1,5 +1,6 @@
 import { ElementFactory } from "../ElementFactory";
 import { CirSim } from "../CirSim";
+import { WaveRun, validateMeasurements, type Measurement, type SignalMeta } from "./AgentWaveform";
 
 // A deliberately small, data-only bridge. Never expose raw simulator objects to a model.
 // IDs are valid only for the current live instance, not across imports/undo.
@@ -53,6 +54,8 @@ export class AgentCircuitAPI {
     private ids = new WeakMap<object, string>();
     private nextId = 1;
     private busy = false;
+    private runs=new Map<string,WaveRun>();
+    private nextRun=1;
     constructor(private readonly app: any) {}
 
     private id(elm: object): string {
@@ -195,6 +198,125 @@ export class AgentCircuitAPI {
             this.busy = false;
         }
     }
+    // Resolve labels and live IDs before running. Do not use getLabeledNodeVoltage:
+    // the upstream helper returns zero for a missing label.
+    private signalReader(signal:string):{meta:SignalMeta;read:()=>number}{
+        requireCondition(typeof signal==="string"&&signal.length<=200,"Invalid signal");
+        const m=/^(V|I|P)\(([^()]+)\)$/.exec(signal.trim());
+        requireCondition(m,"Use V(label), V(e1.0), V(e1.0,e2.1), I(e1), or P(e1)");
+        const resolve=(token:string)=>{
+            const p=/^(e\d+)\.(\d+)$/.exec(token.trim());
+            if(p){const elm=this.find(p[1]),pin=Number(p[2]);this.pin({id:p[1],pin});return {elm,pin};}
+            const elm=this.app.elmList.find((e:any)=>e.isLabeledNodeElm()&&e.getName()===token.trim()&&e.getPostCount()===1&&e.getPostWidth(0)===1);
+            requireCondition(elm,"Unknown scalar node label: "+token);return {elm,pin:0};
+        };
+        const voltage=(p:{elm:any;pin:number})=>{
+            const node=p.elm.getNode(p.pin);
+            requireCondition(node,"Signal has no solver node");
+            return node.v as number;
+        };
+        if(m[1]==="V"){
+            const parts=m[2].split(",");requireCondition(parts.length<=2,"Voltage accepts one or two nodes");
+            const p=resolve(parts[0]),q=parts.length===2?resolve(parts[1]):undefined;
+            return {meta:{signal,unit:"V",direction:"first node minus second node (or solver ground)"},read:()=>voltage(p)-(q?voltage(q):0)};
+        }
+        const e=this.find(m[2].trim());
+        requireCondition(e.getPostCount()===2&&e.getPostWidth(0)===1&&e.getPostWidth(1)===1,"I/P currently require a scalar two-terminal element; use a series current-sense element for multi-terminal devices");
+        requireCondition(m[1]!=="P"||!e.isRemovableWire(),"Power is not supported for wires");
+        const meta={signal,unit:m[1]==="I"?"A":"W",direction:"native element reference direction; consult element convention"};
+        return {meta,read:()=>m[1]==="I"?e.getCurrent():e.getPower()};
+    }
+    private readers(signals:string[]){
+        requireCondition(Array.isArray(signals)&&signals.length>=1&&signals.length<=16&&new Set(signals).size===signals.length,"Expected 1..16 distinct signals");
+        return signals.map(s=>this.signalReader(s));
+    }
+    readSignals(signals:string[]){
+        const readers=this.readers(signals),s=this.status();
+        const valid=!s.analysisPending&&!s.error&&!this.app.sim.needsStamp&&!this.app.consoleExceptionOccurred&&(s.time??0)>0;
+        return {time:s.time,valid,source:"latest_accepted_state",signals:readers.map(r=>{let value:number|null=null;if(valid)try{value=numberOrNull(r.read());}catch{}return {...r.meta,value,valid:value!==null};}),error:s.error};
+    }
+    resetSimulation(dcOperatingPoint=false){
+        this.editable();
+        requireCondition(typeof dcOperatingPoint==="boolean","Invalid dcOperatingPoint");
+        this.app.setSimRunning(false);this.app.setStopElm(null,null);
+        const old=this.app.autoDCOnReset;this.app.autoDCOnReset=dcOperatingPoint;
+        try{this.app.dcAnalysisFlag=false;this.app.resetAction();}
+        finally{this.app.autoDCOnReset=old;this.app.setSimRunning(false);}
+        return {...this.status(),state:"native_reset",dcOperatingPoint};
+    }
+    async simulateTransient(options:{duration:number;signals:string[];start?:"reset"|"continue";timeoutMs?:number;maxTimeStep?:number;maxSamples?:number;measurements?:Measurement[]}){
+        this.editable();
+        requireCondition(options&&typeof options==="object","Missing transient options");
+        const {duration,signals,start="continue",timeoutMs=60000,maxTimeStep,maxSamples=250000,measurements=[]}=options;
+        requireCondition(start==="continue"||start==="reset","start must be reset or continue");
+        requireCondition(Number.isFinite(duration)&&duration>0&&duration<=60,"duration must be >0 and <=60 simulated seconds");
+        requireCondition(Number.isFinite(timeoutMs)&&timeoutMs>=100&&timeoutMs<=300000,"timeoutMs must be 100..300000");
+        requireCondition(maxTimeStep===undefined||Number.isFinite(maxTimeStep)&&maxTimeStep>=1e-12&&maxTimeStep<=1&&(!this.app.sim.adjustTimeStep||maxTimeStep>=this.app.sim.minTimeStep),"Invalid maxTimeStep (1 ps..1 s and >= adaptive minimum)");
+        requireCondition(Number.isInteger(maxSamples)&&maxSamples>=2&&maxSamples<=1_000_000,"maxSamples must be 2..1000000");
+        const readers=this.readers(signals);
+        const queries=validateMeasurements(measurements,signals);
+        requireCondition((signals.length+1)*maxSamples*8<=32*1024*1024,"Waveform capacity exceeds 32 MiB; lower maxSamples or signal count");
+        requireCondition(this.app.elmList.length>0,"Empty circuit");
+        if(start==="reset")this.resetSimulation(false);
+        this.app.setSimRunning(false);
+        if(maxTimeStep!==undefined&&maxTimeStep!==this.app.sim.maxTimeStep){
+            // Explicit requested solver setting persists, so later runs use the same resolution.
+            this.app.sim.maxTimeStep=maxTimeStep;this.app.sim.timeStep=maxTimeStep;this.app.needAnalyze();
+        }
+        const t0=this.app.sim.t,target=t0+duration;
+        requireCondition(Number.isFinite(t0)&&target>t0,"Invalid simulation start/target");
+        const run=new WaveRun("run_"+this.nextRun++,t0,target,readers.map(r=>r.meta),maxSamples);
+        const began=performance.now(),deadline=began+timeoutMs;
+        let reason="stopped",detail:string|null=null,done=false,nodes:unknown;
+        const list=this.app.elmList,componentCount=list.length;
+        this.busy=true;
+        const stop=(why:string,message:string|null=null)=>{reason=why;detail=message;done=true;this.app.setSimRunning(false);};
+        try{
+            // Hook runs after convergence and stepFinished, not once per UI frame.
+            this.app.agentAcceptedStep=()=>{
+                try{
+                    if(this.app.elmList!==list||list.length!==componentCount||this.app.isEditingContext()||this.app.analyzeFlag||this.app.sim.needsStamp)throw Error("Circuit changed during capture");
+                    if(run.count===0)nodes=this.app.sim.nodeList;
+                    else if(nodes!==this.app.sim.nodeList)throw Error("Solver topology changed during capture");
+                    const t=this.app.sim.t,dt=this.app.sim.timeStep;
+                    requireCondition(Number.isFinite(dt)&&dt>0&&Math.abs((t-dt)-run.end)<=Math.max(1e-13,Math.abs(t)*1e-10),"Simulation time reset or discontinuity");
+                    run.append(t,readers.map(r=>r.read()));
+                    if(t>=target)stop("complete");
+                    else if(run.count>=run.capacity)stop("sample_limit","Recorded sample capacity reached");
+                    else if(performance.now()>=deadline)stop("timeout","Wall-time limit reached");
+                }catch(e){stop("capture_error",e instanceof Error?e.message:String(e));}
+            };
+            if(this.app.analyzeFlag)this.app.setStopElm(null,null);
+            this.app.setSimRunning(true);
+            while(!done){
+                if(this.app.stopMessage){reason="solver_error";detail=this.app.stopMessage;break;}
+                if(this.app.consoleExceptionOccurred){reason="solver_error";detail="Simulator reported an internal exception";break;}
+                if(!this.app.simIsRunning()){reason="stopped";break;}
+                if(performance.now()>=deadline){reason="timeout";detail="Wall-time limit reached";break;}
+                await new Promise<void>(resolve=>setTimeout(resolve,10));
+            }
+            if(this.app.stopMessage){reason="solver_error";detail=this.app.stopMessage;}
+            if(this.app.consoleExceptionOccurred){reason="solver_error";detail=detail??"Simulator reported an internal exception";}
+        }finally{
+            this.app.agentAcceptedStep=null;
+            this.app.setSimRunning(false);this.busy=false;
+        }
+        this.runs.set(run.id,run);
+        while(this.runs.size>3)this.runs.delete(this.runs.keys().next().value!);
+        return {runId:run.id,reason,targetReached:reason==="complete",detail,startTime:run.start,targetTime:run.target,endTime:run.end,elapsed:run.end-run.start,acceptedSteps:run.count,wallTimeMs:performance.now()-began,signals:run.signals,measurements:queries.map(q=>run.measure(q)),rawDataAvailable:run.count>0,retention:"last 3 runs in current browser page",...this.status()};
+    }
+    private getRun(id:string){
+        const r=this.runs.get(id);requireCondition(r,"Unknown or evicted waveform run: "+id);return r;
+    }
+    measure(runId:string,measurements:Measurement[]){
+        const run=this.getRun(runId);
+        return {runId,measurements:validateMeasurements(measurements,run.signals.map(s=>s.signal)).map(q=>run.measure(q))};
+    }
+    getWaveform(runId:string,signals?:string[],window?:[number,number],maxPoints=200,downsample:"none"|"minmax"|"uniform"="minmax"){
+        const run=this.getRun(runId),selected=signals??run.signals.map(s=>s.signal);
+        requireCondition(Array.isArray(selected)&&selected.length>0&&selected.length<=16&&new Set(selected).size===selected.length,"Invalid waveform signal selection");
+        return run.waveform(selected,window,maxPoints,downsample);
+    }
     // Wall-clock bounded run of at least duration simulated seconds. Frame batching may overshoot.
     async simulate(duration: number, timeoutMs = 10000) {
         this.editable();
@@ -222,7 +344,7 @@ export class AgentCircuitAPI {
     }
     publicAPI() {
         return {
-            version: 1,
+            version: 2,
             status: () => this.status(),
             getCircuit: () => this.app.dumpCircuit(),
             loadCircuit: (text: string) => this.loadCircuit(text),
@@ -233,6 +355,11 @@ export class AgentCircuitAPI {
             connect: (pins: Pin[], name: string) => this.connect(pins, name),
             simulate: (duration: number, timeoutMs?: number) => this.simulate(duration, timeoutMs),
             pause: () => this.app.setSimRunning(false),
+            readSignals:(signals:string[])=>this.readSignals(signals),
+            resetSimulation:(dcOperatingPoint?:boolean)=>this.resetSimulation(dcOperatingPoint),
+            simulateTransient:(options:Parameters<AgentCircuitAPI["simulateTransient"]>[0])=>this.simulateTransient(options),
+            measure:(runId:string,measurements:Measurement[])=>this.measure(runId,measurements),
+            getWaveform:(runId:string,signals?:string[],window?:[number,number],maxPoints?:number,downsample?:"none"|"minmax"|"uniform")=>this.getWaveform(runId,signals,window,maxPoints,downsample),
         };
     }
 }

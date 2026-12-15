@@ -51,6 +51,18 @@ try {
         check(run2.reason === "complete" && !run2.error, JSON.stringify(run2));
         const second = output();
         check(typeof second === "number" && Math.abs(second - 3.75) < 0.02, "updated divider output " + second);
+        const run3=await a.simulateTransient({duration:.002,start:"reset",signals:["V(VOUT)","I("+r2+")","P("+r2+")"],measurements:[{name:"dc",signal:"V(VOUT)",window:[.0005,.0015],metrics:["mean","rms","min","max","peakToPeak"]},{signal:"I("+r2+")",metrics:["mean"]},{signal:"P("+r2+")",metrics:["mean"]}]});
+        check(run3.reason==="complete"&&run3.targetReached&&run3.acceptedSteps>100,JSON.stringify(run3));
+        check(Math.abs(run3.measurements[0].values.mean-3.75)<.02,JSON.stringify(run3.measurements));
+        check(Math.abs(Math.abs(run3.measurements[1].values.mean)-.00125)<.00001,"current average");
+        check(Math.abs(run3.measurements[2].values.mean-.0046875)<.0001,"power average");
+        const later=a.measure(run3.runId,[{signal:"V(VOUT)",window:[.001,.0018],metrics:["mean"]}]);
+        check(later.measurements[0].valid&&Math.abs(later.measurements[0].values.mean-3.75)<.02,"historical measure");
+        check(a.getWaveform(run3.runId,["V(VOUT)"],undefined,20).signals[0].points.length<=20,"bounded waveform");
+        check(Math.abs(a.readSignals(["V(VOUT)"]).signals[0].value-3.75)<.02,"compact voltage");
+        let unknown=false;try{a.readSignals(["V(NOT_A_NODE)"]);}catch{unknown=true;}check(unknown,"missing label rejected");
+        const short=await a.simulateTransient({duration:.002,signals:["V(VOUT)"],maxSamples:3});
+        check(short.reason==="sample_limit"&&!short.targetReached&&short.acceptedSteps===3,"sample limit");
         const count = a.listComponents().length;
         let rejected = false;
         try { a.addComponents([{type:"ResistorElm",x:0,y:0,x2:64,y2:0,parameters:{resistance:-1}}]); }
@@ -62,7 +74,16 @@ try {
         let stale = false;
         try { a.updateComponent(r2, {resistance: 1000}); } catch { stale = true; }
         check(stale, "stale IDs rejected after reload");
-        return {first,second,count};
+        // Independent sine-source/resistor fixture. Actual accepted-step measurement.
+        await a.loadCircuit("$ 1 0.000005 10.20027730826997 50 5 50\nv 64 128 64 64 0 1 1000 1 0 0 0.5\nr 64 64 192 64 0 1000\nw 192 64 192 128 0\nw 192 128 64 128 0\ng 64 128 64 160 0\n");
+        const res=a.listComponents().find(e=>e.type==="ResistorElm");
+        check(res,"sine test resistor");
+        const sig="V("+res.id+".0,"+res.id+".1)";
+        const ac=await a.simulateTransient({duration:.006,start:"reset",signals:[sig],measurements:[{signal:sig,window:[.001,.005],threshold:0,metrics:["mean","rms","frequency","dutyCycle","peakToPeak"]}]});
+        check(ac.targetReached,JSON.stringify(ac));
+        const v=ac.measurements[0].values;
+        check(Math.abs(v.rms-Math.SQRT1_2)<.025&&Math.abs(v.frequency-1000)<15&&Math.abs(v.peakToPeak-2)<.05&&Math.abs(v.dutyCycle-.5)<.025,JSON.stringify(v));
+        return {first,second,count,dc:run3.measurements[0].values,ac:v};
     })()`);
     console.log("Agent bridge smoke PASS", result);
 } finally {

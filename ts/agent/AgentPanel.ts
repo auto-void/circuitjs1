@@ -146,7 +146,9 @@ export function mountAgentPanel(api:API){
     }
     function drawEntry(entry:LogEntry):HTMLElement{
         if(entry.kind==="tool"){
-            const d=element("details",undefined,"agent-tool");d.append(element("summary",entry.name+" · "+(entry.result===undefined?"执行中":(entry.result as {ok?:boolean})?.ok?"完成":"失败")+(entry.elapsedMs===undefined?"":" · "+(entry.elapsedMs/1000).toFixed(2)+" s")));
+            const r=entry.result as {ok?:boolean;data?:{reason?:string;targetReached?:boolean}};
+            const outcome=entry.result===undefined?"执行中":!r?.ok?"失败":r.data?.reason&&r.data.reason!=="complete"?({timeout:"仿真超时",sample_limit:"采样上限",stopped:"已停止",solver_error:"求解失败",capture_error:"采集失败",error:"仿真失败"} as Record<string,string>)[r.data.reason]??r.data.reason:"完成";
+            const d=element("details",undefined,"agent-tool");d.append(element("summary",entry.name+" · "+outcome+(entry.elapsedMs===undefined?"":" · "+(entry.elapsedMs/1000).toFixed(2)+" s")));
             const button=element("button","复制工具记录");button.type="button";button.onclick=()=>void copy(JSON.stringify(entry,null,2));
             d.append(button,element("pre",pretty(entry.args)));
             if(entry.result!==undefined)d.append(element("pre",pretty(entry.result)));
