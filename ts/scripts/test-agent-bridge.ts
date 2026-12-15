@@ -8,9 +8,11 @@ try {
     const page = await browser.newPage();
     await page.goto(new URL("circuitjs.html", server.base).href);
     await page.waitForFunction(() => Boolean((window as any).CircuitJS1?.agent), null, {timeout: 20000});
-    const result = await page.evaluate(async () => {
-        const a = (window as any).CircuitJS1.agent;
-        const check = (ok: unknown, message: string) => { if (!ok) throw Error(message); };
+    // Execute plain browser JavaScript. tsx/esbuild may insert Node-side __name helpers
+    // into nested functions when a TypeScript callback is serialized by Playwright.
+    const result = await page.evaluate(String.raw`(async () => {
+        const a = window.CircuitJS1.agent;
+        const check = (ok, message) => { if (!ok) throw Error(message); };
         await a.loadCircuit("$ 1 0.000005 10.20027730826997 50 5 50\n");
         check(a.listComponents().length === 0, "empty circuit");
         check(a.catalog().structured.ResistorElm.resistance === "positive", "catalog");
@@ -26,14 +28,14 @@ try {
         a.connect([{id:r2,pin:1},{id:v,pin:0},{id:g,pin:0}], "GND_TEST");
         const run = await a.simulate(0.001, 15000);
         check(run.reason === "complete" && !run.error, JSON.stringify(run));
-        const output = () => a.listComponents().find((e:any) => e.id === r2).ports[0].voltage;
+        const output = () => a.listComponents().find((e) => e.id === r2).ports[0].voltage;
         const first = output();
-        check(Math.abs(first - 2.5) < 0.02, "divider output " + first);
+        check(typeof first === "number" && Math.abs(first - 2.5) < 0.02, "divider output " + first);
         a.updateComponent(r2, {resistance: 3000});
         const run2 = await a.simulate(0.001, 15000);
         check(run2.reason === "complete" && !run2.error, JSON.stringify(run2));
         const second = output();
-        check(Math.abs(second - 3.75) < 0.02, "updated divider output " + second);
+        check(typeof second === "number" && Math.abs(second - 3.75) < 0.02, "updated divider output " + second);
         const count = a.listComponents().length;
         let rejected = false;
         try { a.addComponents([{type:"ResistorElm",x:0,y:0,x2:64,y2:0,parameters:{resistance:-1}}]); }
@@ -46,7 +48,7 @@ try {
         try { a.updateComponent(r2, {resistance: 1000}); } catch { stale = true; }
         check(stale, "stale IDs rejected after reload");
         return {first,second,count};
-    });
+    })()`);
     console.log("Agent bridge smoke PASS", result);
 } finally {
     await browser?.close();
