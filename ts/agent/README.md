@@ -70,3 +70,10 @@ Explicit top-level diode model references (d/z/LED) are checked against global m
 ## Developer continuity
 
 For architecture, roadmap, benchmark evidence, development/testing and handoff, start at [AGENTS.md](../../AGENTS.md) and [HANDOFF.md](../../docs/agent/HANDOFF.md). Historical sections above describe their original version; the current limitations are tracked in the roadmap and handoff.
+
+
+## Engineering foundation — in development (not a new release)
+
+Source-reviewed model family descriptors now drive explicit top-level model reference validation and list_models. The seven native registry families are diode, bjt, fet, relay, logic, pinLayout (reviewed chip tags), subcircuit. Registry discovery is lazy-safe: unavailable global registries report warning (compatible) or error (strict), not guessed absence. Earlier definitions count only in the same family. Existing local registry models do not satisfy replacement imports. Unreviewed model parameters, nested references, pin-layout applicability and omitted/default model resolution remain incomplete. UNKNOWN_DIODE_MODEL is retained as a compatibility code from the same generic validator.
+
+get_design captures a paused circuit and exact native XML/live-ID revision token; optional pause and XML. Tokens are page-local and conservative (saved dynamic state can change them), not persistent IDs or full solver checkpoints. patch_circuit initially supports 1..256 distinct live set_parameters operations for the batchEditable numeric fields. All planned writes are preflight-validated before any live mutation, stale revision and duplicate IDs are rejected, no reimport, existing IDs retained. Nontrivial setter, topology/node-layout and source phase changes are deferred. Unexpected commit errors restore direct parameter values, attempt geometry/restamp recovery and explicitly report incomplete dynamic-state rollback. Native undo/recovery persistence is attempted; postcommit persistence failure is a warning. No claim of full structural transactions or cross-import identity. See ROADMAP/HANDOFF; CI must verify this development slice.

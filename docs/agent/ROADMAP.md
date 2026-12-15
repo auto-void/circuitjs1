@@ -1,6 +1,6 @@
 # 开发路线图与验收清单
 
-原始需求：《CircuitJS Agent 工具与执行环境技术复盘》[历史原文](reference/technical-review-original.md) 第十九节。保留原始 30 项及顺序，下面的阶段、依赖和验收要求是后续开发安排，不是原文已经实现的功能。当前基线 v0.1.9（047cb1f，CI #21）；完成 3 项、部分 6 项、未完成 21 项（按条目计，不代表工作量百分比）。任何状态提升必须附代码/测试/证据。详细历史见 CHANGELOG。
+原始需求：《CircuitJS Agent 工具与执行环境技术复盘》[历史原文](reference/technical-review-original.md) 第十九节。保留原始 30 项及顺序，下面的阶段、依赖和验收要求是后续开发安排，不是原文已经实现的功能。当前基线 v0.1.9（047cb1f，CI #21）；发布基线完成 3 项、部分 6 项、未完成 21 项（按条目计，不代表工作量百分比）；开发分支 P0-04 首切片待 CI，暂不计为发布完成。任何状态提升必须附代码/测试/证据。详细历史见 CHANGELOG。
 
 ## 阶段计划
 
@@ -13,9 +13,9 @@
 |---|---|---|---|---|---|
 | P0-01 | simulate_transient | 完成（当前基础范围） | 0.1.6/0.1.8/0.1.9 | 原生 accepted-step 采集；同一电路 fixed-step 普通/快速模式数值一致；超时/容量/取消返回原因；无额外测量元件。扩展指标见 P1/P2。 | 实验引擎基础 |
 | P0-02 | measure、get_waveform | 完成（基础） | 0.1.6 | 无重新仿真查询原始窗口，返回采样数/单位/有效性；minmax 保存桶极值，超范围显式拒绝；长期存储另见 P2。 | P0-01 |
-| P0-03 | describe_component | 部分 | 0.2 工程基础 | 统一 schema、参数/引脚/单位/几何/模型引用、native 源证据；未覆盖类型明确标记；典型模拟、数字、混合信号及动态 pin 测试。已有 17 类审查与 preview。 | 原生 registry |
-| P0-04 | patch_circuit | 未完成 | 0.2 | 原子化 add/remove/replace/move/rotate/connect/disconnect/rename/set 与仿真设置；revision 冲突拒绝，失败无部分变更，未涉及 uid 保留、undo 和 statePolicy 可验证。 | P0-03,06 |
-| P0-05 | validate_circuit | 部分 | 0.2 | 统一语法、参数、模型引用、表达式、拓扑及 solver compatibility；非修改校验、位置明确、错误与告警分级、无 silent defaults；保留兼容 XML。现有 XML schema 和部分二极管引用。 | P0-03,06,P1-14 |
+| P0-03 | describe_component | 部分 | 0.2 工程基础 | 统一 schema、参数/引脚/单位/几何/模型引用、native 源证据；未覆盖类型明确标记；典型模拟、数字、混合信号及动态 pin 测试。已有 17 类审查与 preview；开发切片已提交七类声明式模型引用与 list_models，待 CI。 | 原生 registry |
+| P0-04 | patch_circuit | 部分（开发中，待 CI） | 0.2 | 原子化 add/remove/replace/move/rotate/connect/disconnect/rename/set 与仿真设置；revision 冲突拒绝，失败无部分变更，未涉及 uid 保留、undo 和 statePolicy 可验证。第一切片仅暂停状态、revision 校验及直接数值参数批量修改，待 CI；完整结构编辑与持久 UID 尚缺。 | P0-03,06 |
+| P0-05 | validate_circuit | 部分 | 0.2 | 统一语法、参数、模型引用、表达式、拓扑及 solver compatibility；非修改校验、位置明确、错误与告警分级、无 silent defaults；保留兼容 XML。现有 XML schema；七类声明式顶层模型引用已进入开发分支，待 CI；嵌套/定义参数/完整电气校验仍缺。 | P0-03,06,P1-14 |
 | P0-06 | 持久化 ref 和 uid | 未完成 | 0.2 | 跨 patch、序列化与设计快照身份可追溯；复制/替换无冲突；ref 与 uid 区分，导入旧 XML 明确迁移策略。 | Circuit IR |
 | P0-07 | read_signals | 完成（审查范围内） | 0.1.6–0.1.8 | 紧凑查询 V/I/P；标明方向、单位、无效值；非审查语义拒绝，不能假定全器件覆盖。 | P0-03 |
 | P0-08 | run_testbench | 未完成 | 0.3 实验平台 | 声明式激励、连续时间分段、采集/窗口/断言，正确处理参数恢复及失败/取消；在非 Buck 夹具上复用。 | P0-01,04,06,09,10 |

@@ -59,6 +59,12 @@ export class ModelRegistry<T extends RegistryModel> {
         ModelRegistry.all.push(this);
     }
 
+    // Discover an existing native registry without importing lazy element classes.
+    // The storage prefix identifies the native model family, not a model name.
+    static forStoragePrefix(prefix: string): ModelRegistry<RegistryModel> | undefined {
+        return ModelRegistry.all.find(reg => reg.storagePrefix === prefix);
+    }
+
     // clear the local models of every type, when another circuit is loaded
     static clearAllLocal(): void {
         for (const reg of ModelRegistry.all)

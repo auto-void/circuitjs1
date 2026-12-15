@@ -16,7 +16,10 @@ export const circuitTools = [
     tool("read_history","Retrieve exact archived tool/assistant message by zero-based history index from a compaction marker, paginated as a JSON message string. Historical content only; never replays tools.",{index:integer,offset:integer,limit:{type:"integer",minimum:1,maximum:24000}},["index"]),
     tool("get_circuit","Get complete CircuitJS XML netlist. For large circuits prefer list_components."),
     tool("load_circuit","Replace with native XML or legacy text; invalidates IDs. Default compatible preflight rejects unknown attributes on reviewed XML types and unknown XML tags; other registered schemas produce warnings. strict refuses unreviewed schemas; none explicitly bypasses. Prefer XML; legacy positional types are not validated.",{text:str,validation:{type:"string",enum:["compatible","strict","none"]}},["text"]),
-    tool("catalog","List available XML element types and structured parameter rules. Prefer targeted describe_component for semantics."),
+    tool("catalog","List native XML types, reviewed component rules, model families and patch capabilities. Prefer targeted describe_component for semantics."),
+    tool("list_models","List native named models by family and scope, paginated per family. Explicit top-level references are checked by reviewed family rules; local models must be defined again before reference in replacement XML. No invented names.",{family:{type:"string",enum:["diode","bjt","fet","relay","logic","pinLayout","subcircuit"]},offset:{type:"integer",minimum:0},limit:{type:"integer",minimum:1,maximum:200}}),
+    tool("get_design","Inspect paused live circuit with a conservative revision token, geometry, reviewed parameters and batch-editable fields. Set pause:true to explicitly pause a running circuit. Optional XML. Revision is page-local, not persistent identity.",{pause:{type:"boolean"},includeXml:{type:"boolean"}}),
+    tool("patch_circuit","Revision-checked all-preflight batch parameter edit, 1..256 distinct live IDs. Initial supported operation set_parameters for fields listed by get_design batchEditable. Paused required. Validation failures do not partially apply. Custom setters/topology changes remain unsupported; native dynamic state is not checkpointed.",{expectedRevision:str,operations:{type:"array",minItems:1,maxItems:256,items:{type:"object",properties:{op:{type:"string",enum:["set_parameters"]},id:str,parameters:params},required:["op","id","parameters"],additionalProperties:false}}},["expectedRevision","operations"]),
     tool("describe_component","Source-reviewed XML attribute names, parameter rules, pin roles and behavior. Query one or several class names or XML tags. Unreviewed types explicitly report unknown coverage.",{type:str,types:{type:"array",items:str,minItems:1,maxItems:16}}),
     tool("describe_expression_language","Native expression syntax, prior-step variables, exact select branch semantics, and optional syntax validation. No arbitrary JS evaluation.",{expression:str}),
     tool("validate_circuit","Non-mutating native XML schema preflight. strict default true refuses unreviewed types/auxiliary schemas. Set strict:false for compatible mode. Reports unknown attributes, invalid coordinates/numbers and expression syntax, not electrical validity.",{text:str,strict:{type:"boolean"}},["text"]),
@@ -50,6 +53,9 @@ export function makeCircuitRuntime(api: ReturnType<AgentCircuitAPI["publicAPI"]>
             case "describe_expression_language": return api.describeExpressionLanguage(args.expression as string|undefined);
             case "validate_circuit": return api.validateCircuit(args.text as string,args.strict as boolean|undefined);
             case "catalog": return api.catalog();
+            case "list_models": return api.listModels(args.family as string|undefined,args.offset as number|undefined,args.limit as number|undefined);
+            case "get_design": return api.getDesign(args as Parameters<typeof api.getDesign>[0]);
+            case "patch_circuit": return api.patchCircuit(args.expectedRevision as string,args.operations as Parameters<typeof api.patchCircuit>[1]);
             case "list_components": {
                 let all=api.listComponents();
                 if(args.ids!==undefined){

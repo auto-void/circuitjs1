@@ -51,6 +51,20 @@ try {
         check(run2.reason === "complete" && !run2.error, JSON.stringify(run2));
         const second = output();
         check(typeof second === "number" && Math.abs(second - 3.75) < 0.02, "updated divider output " + second);
+        const design=a.getDesign({pause:true,includeXml:true});
+        const originalXml=a.getCircuit(),originalIds=a.listComponents().map(e=>e.id).join(",");
+        check(design.components.find(e=>e.id===r1).batchEditable.includes("resistance"),"batch capability");
+        let rejectedPatch=false;
+        try{a.patchCircuit(design.revision,[{op:"set_parameters",id:r1,parameters:{resistance:2000}},{op:"set_parameters",id:r2,parameters:{resistance:-1}}]);}catch{rejectedPatch=true;}
+        check(rejectedPatch&&a.getCircuit()===originalXml,"invalid second edit leaves first unchanged");
+        const patched=a.patchCircuit(design.revision,[{op:"set_parameters",id:r1,parameters:{resistance:2000}},{op:"set_parameters",id:r2,parameters:{resistance:6000}}]);
+        check(patched.applied&&patched.revision!==design.revision&&a.listComponents().map(e=>e.id).join(",")===originalIds,"batch preserves live IDs");
+        let stalePatch=false;try{a.patchCircuit(design.revision,[{op:"set_parameters",id:r1,parameters:{resistance:1000}}]);}catch(e){stalePatch=String(e).includes("REVISION_CONFLICT");}
+        check(stalePatch,"stale revision rejected");
+        const patchedRun=await a.simulateTransient({duration:.001,mode:"fast",signals:["V(VOUT)"],measurements:[{signal:"V(VOUT)",metrics:["mean"]}]});
+        check(patchedRun.targetReached&&Math.abs(patchedRun.measurements[0].values.mean-3.75)<.02,"batched divider simulation");
+        a.updateComponent(r1,{resistance:1000});
+        a.updateComponent(r2,{resistance:3000});
         const run3=await a.simulateTransient({duration:.002,start:"reset",signals:["V(VOUT)","I("+r2+")","P("+r2+")"],measurements:[{name:"dc",signal:"V(VOUT)",window:[.0005,.0015],metrics:["mean","rms","min","max","peakToPeak"]},{signal:"I("+r2+")",metrics:["mean"]},{signal:"P("+r2+")",metrics:["mean"]}]});
         check(run3.reason==="complete"&&run3.targetReached&&run3.acceptedSteps>100,JSON.stringify(run3));
         check(Math.abs(run3.measurements[0].values.mean-3.75)<.02,JSON.stringify(run3.measurements));
@@ -104,6 +118,18 @@ try {
         check(descriptions[0].pins[2].name.includes("open collector")&&descriptions[1].pins[3].name==="control"&&descriptions[2].parameters.label.xml==="te","verified knowledge");
         check(a.describeExpressionLanguage("select(a-b,0,5)").validation.syntaxValid,"valid native expression");
         check(!a.describeExpressionLanguage("integ(a)").validation.syntaxValid,"unsupported expression");
+        const families=a.listModels();
+        check(families.families.length===7&&families.families.find(f=>f.family==="diode").models.some(m=>m.name==="1N4148"&&m.usableInReplacement),"native model catalog");
+        for(const [tag,def] of [["t","tm"],["f","mm"],["rl","rlm"],["cl","clm"]]){
+            const missing=a.validateCircuit('<cir><'+tag+' x="0 0 64 0" mo="unknown_agent_fixture_198"/></cir>',false);
+            check(!missing.valid&&missing.issues.some(i=>i.code==="UNKNOWN_MODEL_REFERENCE"),"unknown model "+tag);
+            const defined=a.validateCircuit('<cir><'+def+' nm="agent_model_fixture"/><'+tag+' x="0 0 64 0" mo="agent_model_fixture"/></cir>',false);
+            check(defined.valid&&!defined.fullyCovered,"definition reference recognized without claiming full schema "+tag);
+        }
+        const wrongFamily=a.validateCircuit('<cir><dm nm="family_fixture"/><t x="0 0 64 0" mo="family_fixture"/></cir>',false);
+        check(!wrongFamily.valid&&wrongFamily.issues.some(i=>i.code==="UNKNOWN_MODEL_REFERENCE"),"same name in different model family rejected");
+        const unknownLayout=a.validateCircuit('<cir><VCVS x="0 0 64 0" pl="agent_missing_layout"/></cir>',false);
+        check(!unknownLayout.valid&&unknownLayout.issues.some(i=>i.code==="UNKNOWN_MODEL_REFERENCE"),"missing pin layout");
         const missingDiode=a.validateCircuit('<cir><d x="0 0 64 0" mo="nonexistent_test_model_0981"/></cir>',false);
         check(!missingDiode.valid&&missingDiode.issues.some(i=>i.code==="UNKNOWN_DIODE_MODEL"),"unknown diode model rejected");
         check(a.validateCircuit('<cir><d x="0 0 64 0" mo="1N4148"/></cir>').valid,"built-in model accepted");
@@ -163,7 +189,7 @@ try {
         a.updateComponent(switchSource.id,{maxVoltage:0});
         const off=await a.simulateTransient({duration:.001,mode:"fast",signals:[swSig],measurements:[{signal:swSig,metrics:["mean","min","max"]}]});
         check(off.targetReached&&["mean","min","max"].every(k=>Math.abs(off.measurements[0].values[k]-5/1000090)<1e-8),"off leakage and transition "+JSON.stringify(off.measurements));
-        return {first,second,count,dc:run3.measurements[0].values,ac:acMetrics,knowledge:"PASS",validation:"PASS",complexEdit:"PASS",preview:"PASS",switchPower:"PASS",timerFree:"PASS",continuation:"PASS",diodeModels:"PASS",interactive:ac.performance,fast:fastAc.performance};
+        return {first,second,count,dc:run3.measurements[0].values,ac:acMetrics,knowledge:"PASS",validation:"PASS",complexEdit:"PASS",preview:"PASS",switchPower:"PASS",timerFree:"PASS",continuation:"PASS",diodeModels:"PASS",modelFamilies:"PASS",parameterPatch:"PASS",interactive:ac.performance,fast:fastAc.performance};
     })()`);
     console.log("Agent bridge smoke PASS", result);
 } finally {

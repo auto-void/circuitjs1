@@ -67,3 +67,10 @@ v0.1.8 开关修复：open 状态改变时标记 converged=false，使新电导�
 ## 安全与兼容性
 
 代理仅服务端保存 CPA key；fnOS gateway 依赖可信 forwarded identity、CSRF token、拒绝显式跨站。Unix socket 0666 与原包兼容，不是本地不可信客户端隔离。SSE heartbeat/cancel，日志和导出不得暴露 key。渲染禁用原始不可信 HTML、主动链接及外部图片。mock CPA 不证明所有真实后端兼容，模拟 gateway 不证明所有 NAS 环境可用。
+
+
+## Engineering foundation slice 1 (development, pending CI)
+
+AgentModelKnowledge.ts declares seven model families from native serializers and uses ModelRegistry.forStoragePrefix to discover loaded registries without eager importing lazy classes. Shared ModelReferenceValidator handles definition order and scope; list_models exposes paged names/scopes/coverage. Component descriptions expose referenced families and batch-editable parameter fields. No new physical model is introduced. Nested references, full model schema and pin layout applicability still require expansion.
+
+Initial get_design / patch_circuit vertical slice: exact serialized XML plus live identity sequence as an optimistic page-local revision; explicit pause required. One batch preflight covers all distinct live targets and direct numeric property edits before commit, one native undo/reanalysis sequence. Complex setters, geometry/node-layout and source-phase mutations are deliberately not admitted; unexpected commit failure attempts value rollback but not full dynamic checkpoint. Stable UID/ref serialization and full structural IR, patch, topology and snapshot remain next milestones. No new release yet.

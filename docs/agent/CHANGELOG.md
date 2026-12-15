@@ -34,3 +34,10 @@
 - 按工程基础/实验平台/高级设计三个阶段连续开发，不再为每个小功能反复让用户运行长 Buck 实测。详细阶段和验收见 ROADMAP。
 
 本次开发文档整理不修改程序版本。
+
+
+## Unreleased engineering foundation (development slice 1)
+
+- Unified explicit top-level native model-family reference rules and paginated list_models (seven families; nested/parameter coverage still partial).
+- Paused get_design / optimistic revision and direct numeric parameter batch patch with whole-batch validation, live ID retention, native undo/recovery, explicit limited rollback contract.
+- Tests added for family/order/scope, lazy registry, native divider batch and stale revision. Pending CI; software release remains 0.1.9.
