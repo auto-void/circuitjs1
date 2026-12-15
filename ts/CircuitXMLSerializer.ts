@@ -97,17 +97,17 @@ export class CircuitXMLSerializer {
     // operating the circuit rather than changing it (elements check this, e.g. switch positions)
     static comparing = false;
 
-    dumpCircuit(comparing: boolean = false): string {
+    dumpCircuit(comparing: boolean = false, designOnly: boolean = false): string {
         const prev = CircuitXMLSerializer.comparing;
         CircuitXMLSerializer.comparing = comparing;
         try {
-            return this.dumpCircuitInner();
+            return this.dumpCircuitInner(designOnly);
         } finally {
             CircuitXMLSerializer.comparing = prev;
         }
     }
 
-    private dumpCircuitInner(): string {
+    private dumpCircuitInner(designOnly: boolean): string {
         const comparing = CircuitXMLSerializer.comparing;
         const doc = document.implementation.createDocument(null, "cir", null);
         const root = doc.documentElement;
@@ -125,7 +125,7 @@ export class CircuitXMLSerializer {
         CircuitXMLSerializer.dumpAttr(root, "f", f);
         CircuitXMLSerializer.dumpAttr(root, "ts", sim.maxTimeStep);
         const ui = this.app.ui;
-        if (!comparing) {
+        if (!comparing && !designOnly) {
             CircuitXMLSerializer.dumpAttr(root, "ic", this.app.getIterCount());
             CircuitXMLSerializer.dumpAttr(root, "cb", ui.currentBar.getValue());
             CircuitXMLSerializer.dumpAttr(root, "pb", ui.powerBar.getValue());
@@ -140,10 +140,10 @@ export class CircuitXMLSerializer {
         for (const ce of this.app.elmList) {
             const elem = doc.createElement(ce.getXmlDumpType());
             ce.dumpXml(doc, elem);
-            if (!comparing)
-                ce.dumpXmlState(doc, elem);
-            else
+            if (comparing)
                 this.removeSliderControlledAttrs(ce, elem, doc);
+            else if (!designOnly)
+                ce.dumpXmlState(doc, elem);
             if(saveIdentity){
                 const identity=identityOf(ce);
                 elem.setAttribute(UID_ATTR,identity.uid);
@@ -152,7 +152,7 @@ export class CircuitXMLSerializer {
             root.appendChild(elem);
         }
         const sm = this.app.scopeManager;
-        if (!comparing)
+        if (!comparing && !designOnly)
             for (let i = 0; i !== sm.scopeCount; i++)
                 sm.scopes[i].dumpXml(doc, root);
         for (let i = 0; i !== this.app.adjustables.length; i++)

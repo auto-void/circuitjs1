@@ -1,7 +1,9 @@
 import { ElementFactory } from "../ElementFactory";
 import { DiodeModel } from "../DiodeModel";
 import {listModels,referencesFor} from "./AgentModelKnowledge";
-import {ensureIdentities,identityOf,setElementRef,validUid,validRef} from "./AgentIdentity";
+import {ensureIdentities,identityOf,setElementRef,validUid,validRef,restoreIdentity} from "./AgentIdentity";
+import {SnapshotStore,indexDesign,diffDesign,type DesignDelta,type SnapshotSummary} from "./AgentSnapshots";
+import {planPlacements,planNetLabels,validNetName,type BuildRequest,type BuildPort,type LabelPlacement} from "./AgentBuild";
 import {CircuitNode} from "../CircuitNode";
 import { Scope } from "../Scope";
 import {makeRunProfile,summarizeProfile,type RunMode} from "./AgentRunProfile";
@@ -31,6 +33,11 @@ type TopologyResult=
     |{available:false;reason:string;nets:TopologyNet[];omitted:TopologyOmission[]}
     |{available:true;revision:string;source:string;netIdScope:string;fullyCovered:boolean;nets:TopologyNet[];omitted:TopologyOmission[];unconnectedSeedIndices:number[];limitations:string};
 type ParameterPatch={op:"set_parameters";id:string;parameters:Record<string,ParameterValue>}|{op:"set_ref";id:string;ref:string};
+type BuildResult={applied:true;revision:string|null;components:{id:string;uid:string;ref:string}[];labels:{id:string;uid:string;ref:string;name:string}[];warnings:string[];layout:string;statePolicy:string};
+type SnapshotSaveResult={snapshot:SnapshotSummary;evicted:string[];xml?:string;scope:string};
+type SnapshotDiffResult={baseSnapshotId:string;target:string;delta:DesignDelta;scope:string};
+type SnapshotRestoreResult={restored:true;snapshotId:string;revision:string|null;matchesSavedDesign:boolean;delta:DesignDelta|null;warnings:string[];statePolicy:string};
+type DisconnectResult={applied:true;removed:{id:string;uid:string;ref:string;name:string}[];revision:string|null;warnings:string[];statePolicy:string};
 type ValidationMode="none"|"compatible"|"strict";
 function requireCondition(ok: unknown, message: string): asserts ok { if (!ok) throw new Error(message); }
 function numberOrNull(value: unknown): number | null { return typeof value === "number" && Number.isFinite(value) ? value : null; }
@@ -77,6 +84,7 @@ export class AgentCircuitAPI {
     private busy = false;
     private runs=new Map<string,WaveRun>();
     private nextRun=1;
+    private readonly snapshots=new SnapshotStore();
     constructor(private readonly app: any) {}
 
     private id(elm: object): string {
@@ -246,6 +254,145 @@ export class AgentCircuitAPI {
             unconnectedSeedIndices:Array.isArray(sim.unconnectedNodes)?[...sim.unconnectedNodes]:[],
             limitations:"External scalar pins only. Native unconnected seeds are diagnostic hints, not an exhaustive DRC or proof of floating. Bus and unassigned ports omitted; no coordinate-based guesses."};
     }
+    private requireRevision(expected:string){
+        this.editable();
+        requireCondition(!this.app.simIsRunning(),"Pause the simulator first");
+        requireCondition(typeof expected==="string"&&expected===this.observeDesign().revision,"REVISION_CONFLICT: inspect get_design again");
+    }
+    private recordCommit(warnings:string[]):string|null{
+        this.observedDesign=null;
+        try{this.app.undoManager?.pushUndo();this.app.undoManager?.writeRecoveryToStorage();}
+        catch(e){warnings.push("Edit applied; undo/recovery persistence failed: "+String(e));}
+        try{return this.observeDesign().revision;}
+        catch(e){warnings.push("Edit applied; revision capture failed: "+String(e));return null;}
+    }
+    private makeLabel(p:LabelPlacement):any{
+        const label=this.app.constructElement("LabeledNodeElm",p.x,p.y);
+        requireCondition(label,"Cannot construct native net label");
+        try{label.text=p.name;label.allocNodes();label.setPosition(p.x,p.y,p.x2,p.y2);requireCondition(!label.creationFailed(),"Net label placement failed");return label;}
+        catch(e){label.delete();throw e;}
+    }
+    async buildCircuit(request:BuildRequest,signal?:AbortSignal):Promise<BuildResult>{
+        requireCondition(request&&typeof request==="object","Missing build request");
+        this.requireRevision(request.expectedRevision);
+        requireCondition(this.app.elmList.length===0,"Initial build_circuit requires an empty live circuit. Save/clear explicitly before replacing existing work.");
+        const components=planPlacements(request.components);
+        const specs:ComponentSpec[]=components.map(c=>{
+            requireCondition(c.type!=="WireElm"&&c.type!=="LabeledNodeElm","Use named nets rather than explicit wires/labels in structured build");
+            validateParameters(c.type,c.parameters??{});
+            return {type:c.type,...c.placement,parameters:c.parameters};
+        });
+        this.busy=true;
+        try{await ElementFactory.ensureLoaded([...specs.map(s=>s.type==="VoltageElm"?"DCVoltageElm":s.type),"LabeledNodeElm"]);signal?.throwIfAborted();}
+        finally{this.busy=false;}
+        this.requireRevision(request.expectedRevision);
+        requireCondition(this.app.elmList.length===0,"Circuit changed during build preparation");
+        let detached:any[]=[],labels:any[]=[],committed=false;
+        const warnings:string[]=[];
+        try{
+            detached=this.buildDetached(specs);
+            const ports:BuildPort[]=[];
+            for(let i=0;i<detached.length;i++){
+                const e=detached[i],c=components[i];
+                restoreIdentity(e,undefined,c.ref,true);
+                for(let pin=0;pin<e.getPostCount();pin++){
+                    const p=e.getPost(pin);requireCondition(p,"Missing native port "+c.ref+"."+pin);
+                    ports.push({ref:c.ref,pin,x:p.x,y:p.y,z:p.z??0,width:e.getPostWidth(pin),isGround:e.getClassName()==="GroundElm"});
+                }
+            }
+            const planned=planNetLabels(ports,request.nets);
+            requireCondition(planned.length<=512,"Too many net labels");
+            for(const p of planned)labels.push(this.makeLabel(p));
+            ensureIdentities([...detached,...labels]);
+            signal?.throwIfAborted();
+            // No await after final check. All construction and net validation
+            // is detached; the single append does not reimport or alter existing objects.
+            this.requireRevision(request.expectedRevision);
+            this.app.undoManager?.pushUndo();
+            this.app.elmList.push(...detached,...labels);
+            try{this.app.setStopElm(null,null);this.app.needAnalyze();}
+            catch(e){this.app.elmList.splice(this.app.elmList.length-detached.length-labels.length,detached.length+labels.length);this.app.needAnalyze();throw e;}
+            committed=true;
+            const revision=this.recordCommit(warnings);
+            return {applied:true,revision,components:detached.map(e=>({id:this.id(e),...identityOf(e)})),labels:labels.map(e=>({id:this.id(e),...identityOf(e),name:e.getName()})),
+                warnings,layout:"explicit placement or spaced grid with native scalar net labels; not an aesthetic auto-router",statePolicy:"new native circuit appended to empty design; paused, reanalysis required"};
+        }finally{if(!committed)for(const e of [...labels,...detached])e.delete();}
+    }
+    saveSnapshot(name:string,includeXml=false):SnapshotSaveResult{
+        this.editable();
+        requireCondition(!this.app.simIsRunning(),"Pause before saving a design snapshot");
+        requireCondition(typeof includeXml==="boolean","includeXml must be boolean");
+        const current=this.observeDesign();
+        const result=this.snapshots.save(name,current.revision,current.xml,this.app.dumpCircuitDesign());
+        return {...result,...(includeXml?{xml:current.xml}:{}),scope:"page-local native XML design snapshot; includes native saved element state, not a deterministic solver checkpoint"};
+    }
+    listSnapshots():SnapshotSummary[]{return this.snapshots.list();}
+    diffCircuit(baseSnapshotId:string,targetSnapshotId?:string):SnapshotDiffResult{
+        this.editable();
+        const base=this.snapshots.get(baseSnapshotId);
+        let targetXml:string,target:string;
+        if(targetSnapshotId!==undefined){const s=this.snapshots.get(targetSnapshotId);targetXml=s.designXml;target=s.snapshotId;}
+        else{requireCondition(!this.app.simIsRunning(),"Pause before comparing live design");targetXml=this.app.dumpCircuitDesign();target="live:"+this.observeDesign().revision;}
+        return {baseSnapshotId,target,delta:diffDesign(indexDesign(base.designXml),indexDesign(targetXml)),scope:"UID-based native design diff: serialized attributes/geometry/refs/nested children, settings, auxiliary definitions and relative component order; excludes dumpXmlState, external scopes and sidebar speed/current/power controls; not netlist equivalence"};
+    }
+    async restoreSnapshot(snapshotId:string,expectedRevision:string,signal?:AbortSignal):Promise<SnapshotRestoreResult>{
+        this.requireRevision(expectedRevision);
+        const snapshot=this.snapshots.get(snapshotId);
+        // Preload lazy classes before mutating. Use the native synchronous reader
+        // once loaded, like undo, so a checked revision is not held across an await.
+        this.busy=true;
+        try{await CirSim.loadClassesFor(snapshot.xml);signal?.throwIfAborted();}
+        finally{this.busy=false;}
+        this.requireRevision(expectedRevision);signal?.throwIfAborted();
+        const before=this.observeDesign().xml,expected=indexDesign(snapshot.designXml),warnings:string[]=[];
+        this.app.undoManager?.pushUndo();
+        let delta:DesignDelta|null=null;
+        try{
+            this.app.mouse?.clearPostSelection();
+            this.app.loader.readCircuitNow(snapshot.xml,0);
+            this.app.setSimRunning(false);
+            const actual=indexDesign(this.app.dumpCircuitDesign());
+            const expectedKeys=expected.components.map(e=>e.uid+":"+e.ref+":"+e.record.tag);
+            const actualKeys=actual.components.map(e=>e.uid+":"+e.ref+":"+e.record.tag);
+            requireCondition(JSON.stringify(expectedKeys)===JSON.stringify(actualKeys),"Native restore did not reproduce all component identities/types in order");
+            delta=diffDesign(expected,actual);
+            if(!delta.equal)warnings.push("Native restore changed serialized design fields; inspect delta (normalization may occur).");
+        }catch(e){
+            this.observedDesign=null;
+            try{this.app.loader.readCircuitNow(before,0);this.app.setSimRunning(false);}
+            catch(rollback){throw Error("SNAPSHOT_RESTORE_FAILED: native XML rollback also failed: "+String(rollback)+"; original error "+String(e));}
+            throw Error("SNAPSHOT_RESTORE_FAILED: previous native XML reloaded; live IDs and dynamic state may have changed: "+String(e));
+        }
+        const revision=this.recordCommit(warnings);
+        return {restored:true,snapshotId,revision,matchesSavedDesign:delta?.equal===true,delta,warnings,statePolicy:"native XML reimport resets simulation time and invalidates live eN IDs; persistent uid/ref retained; not a full solver checkpoint"};
+    }
+    disconnectLabels(expectedRevision:string,targets:string[]):DisconnectResult{
+        this.requireRevision(expectedRevision);
+        requireCondition(Array.isArray(targets)&&targets.length>=1&&targets.length<=256&&targets.every(t=>typeof t==="string"),"Expected 1..256 explicit label identities");
+        // Avoid silently changing scopes, sliders, hint indices or routed-wire
+        // geometry in this narrow removal slice. Full deletion needs adapters.
+        requireCondition(this.app.scopeManager.scopeCount===0&&this.app.adjustables.length===0&&this.app.hintType===-1&&!this.app.elmList.some((e:any)=>e.isScopeElm()||e.isRoutedWireElm()),"Label removal currently requires no scopes, sliders, hints or routed wires");
+        const selected=targets.map(t=>this.findTarget(t));
+        requireCondition(new Set(selected).size===selected.length,"Duplicate label target");
+        requireCondition(selected.every(e=>e.isLabeledNodeElm()&&e.getPostCount()===1&&e.getPostWidth(0)===1),"Only explicit scalar label elements can be removed");
+        const removed=selected.map(e=>({id:this.id(e),...identityOf(e),name:e.getName()})),before=this.observeDesign().xml,warnings:string[]=[];
+        this.app.undoManager?.pushUndo();
+        try{
+            this.app.mouse?.clearPostSelection();
+            for(const e of selected){
+                if(e.isMouseElm())this.app.mouse.setMouseElm(null);
+                if(this.app.mouse.menuElm===e)this.app.mouse.menuElm=null;
+                e.delete();this.app.elmList.splice(this.app.elmList.indexOf(e),1);
+            }
+            this.app.setStopElm(null,null);this.app.needAnalyze();
+        }catch(e){
+            this.observedDesign=null;
+            try{this.app.loader.readCircuitNow(before,0);this.app.setSimRunning(false);}
+            catch(rollback){throw Error("LABEL_REMOVE_FAILED: rollback failed: "+String(rollback)+"; original error "+String(e));}
+            throw Error("LABEL_REMOVE_FAILED: previous native XML reloaded; live IDs/dynamic state may have changed: "+String(e));
+        }
+        return {applied:true,removed,revision:this.recordCommit(warnings),warnings,statePolicy:"explicit label removal only; other physical/label connections may remain; native reanalysis required"};
+    }
     catalog() {
         return { structured: structuredRules, reviewedTypes:Object.keys(specs), xmlTypes: Array.from(CirSim.xmlDumpTypeMap, ([xmlType, type]) => ({xmlType, type})),
             lazyTypes: ElementFactory.lazyClassNames(), modelFamilies:listModels(undefined,0,1).families.map(({models,...f})=>f), patchCapabilities:{operations:["set_parameters","set_ref"],maxOperations:256,requiresPaused:true,requiresRevision:true} };
@@ -342,14 +489,16 @@ export class AgentCircuitAPI {
         this.app.undoManager?.writeRecoveryToStorage();
         return {id};
     }
-    connect(pins: Pin[], name: string) {
+    connect(pins: Pin[], name: string,expectedRevision?:string) {
         this.editable();
+        if(expectedRevision!==undefined)this.requireRevision(expectedRevision);
         requireCondition(Array.isArray(pins) && pins.length >= 1 && pins.length <= 256, "Expected 1 to 256 pins");
-        requireCondition(typeof name === "string" && /^[A-Za-z_][A-Za-z0-9_]{0,63}$/.test(name), "Invalid scalar net name");
-        const points = pins.map(p => this.pin(p));
+        requireCondition(validNetName(name), "Invalid scalar net name");
+        const points = pins.map(p => this.pin(expectedRevision===undefined?p:{id:this.id(this.findTarget(p.id)),pin:p.pin}));
         const seen = new Set<string>();
         const labels: any[] = [];
-        for (const p of points) {
+        try{for (const p of points) {
+            coordinate(p.x);coordinate(p.y);coordinate(p.x+48);
             const key = p.x + "," + p.y;
             if (seen.has(key)) continue;
             seen.add(key);
@@ -357,14 +506,17 @@ export class AgentCircuitAPI {
                 e.isLabeledNodeElm() && e.getPostCount() === 1 && e.getName() === name &&
                 e.getPost(0).x === p.x && e.getPost(0).y === p.y);
             if (existing) continue;
-            const label = this.app.constructElement("LabeledNodeElm", p.x, p.y);
-            requireCondition(label, "Cannot construct named node");
-            label.text = name;
-            label.setPosition(p.x, p.y, p.x + 48, p.y);
-            labels.push(label);
-        }
-        if (labels.length) this.commit(labels);
-        return {name, added: labels.map(e => this.id(e))};
+            labels.push(this.makeLabel({name,x:p.x,y:p.y,x2:p.x+48,y2:p.y}));
+        }}catch(e){for(const label of labels)label.delete();throw e;}
+        if(!labels.length)return {name,added:[] as string[],revision:expectedRevision===undefined?undefined:this.observeDesign().revision};
+        if(expectedRevision===undefined){this.commit(labels);return {name,added:labels.map(e=>this.id(e))};}
+        const warnings:string[]=[];
+        try{this.requireRevision(expectedRevision);this.app.undoManager?.pushUndo();}
+        catch(e){for(const label of labels)label.delete();throw e;}
+        this.app.elmList.push(...labels);
+        try{this.app.setStopElm(null,null);this.app.needAnalyze();}
+        catch(e){this.app.elmList.splice(this.app.elmList.length-labels.length,labels.length);for(const label of labels)label.delete();this.app.needAnalyze();throw e;}
+        return {name,added:labels.map(e=>this.id(e)),revision:this.recordCommit(warnings),warnings};
     }
     async loadCircuit(text: string,validation:ValidationMode="none") {
         this.editable();
@@ -610,7 +762,13 @@ export class AgentCircuitAPI {
     }
     publicAPI() {
         return {
-            version: 7,
+            version: 8,
+            buildCircuit:(request:BuildRequest,signal?:AbortSignal)=>this.buildCircuit(request,signal),
+            saveSnapshot:(name:string,includeXml?:boolean)=>this.saveSnapshot(name,includeXml),
+            listSnapshots:()=>this.listSnapshots(),
+            diffCircuit:(baseSnapshotId:string,targetSnapshotId?:string)=>this.diffCircuit(baseSnapshotId,targetSnapshotId),
+            restoreSnapshot:(snapshotId:string,expectedRevision:string,signal?:AbortSignal)=>this.restoreSnapshot(snapshotId,expectedRevision,signal),
+            disconnectLabels:(expectedRevision:string,targets:string[])=>this.disconnectLabels(expectedRevision,targets),
             queryTopology:()=>this.queryTopology(),
             listModels:(family?:string,offset?:number,limit?:number)=>listModels(family,offset,limit),
             getDesign:(options?:Parameters<AgentCircuitAPI["getDesign"]>[0])=>this.getDesign(options),
@@ -627,7 +785,7 @@ export class AgentCircuitAPI {
             listComponents: () => this.listComponents(),
             addComponents: (specs: ComponentSpec[]) => this.addComponents(specs),
             updateComponent: (id: string, p: Record<string,ParameterValue>) => this.updateComponent(id, p),
-            connect: (pins: Pin[], name: string) => this.connect(pins, name),
+            connect: (pins: Pin[], name: string,expectedRevision?:string) => this.connect(pins, name,expectedRevision),
             simulate: (duration: number, timeoutMs?: number) => this.simulate(duration, timeoutMs),
             pause: () => this.app.setSimRunning(false),
             readSignals:(signals:string[])=>this.readSignals(signals),

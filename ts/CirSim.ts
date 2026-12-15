@@ -513,6 +513,14 @@ export class CirSim {
         return new CircuitXMLSerializer(this).dumpCircuit();
     }
 
+    // Agent design comparison preserves identity and actual parameter values.
+    // Unlike the native dirty-check comparison, it does not strip attributes
+    // controlled by sliders; it omits dumpXmlState and external scopes only.
+    dumpCircuitDesign(): string {
+        ModelRegistry.clearAllDumpedFlags();
+        return new CircuitXMLSerializer(this).dumpCircuit(false, true);
+    }
+
     // for isModified(): leaves out state, scopes, sliders, switch positions and so on
     // (see CircuitXMLSerializer.comparing)
     dumpCircuitForCompare(): string {

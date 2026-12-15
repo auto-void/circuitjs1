@@ -54,3 +54,13 @@
 - Added identity unit tests and native roundtrip, duplicate import, labeled/ground topology, stale revision/append browser tests. Full UI copy/undo verification, nested identity, full structural transaction and semantic diff still deferred. Pending CI.
 
 - CI [#25](https://github.com/auto-void/circuitjs1/actions/runs/49608618355) failed at tsc TS7018 (untyped empty nets/omitted arrays in queryTopology unavailable branch). Added explicit discriminated TopologyResult and shared terminal/net/omission types. Strict checking retained; functional tests not executed in #25. Fix pending new CI.
+
+
+- CI [#26](https://github.com/auto-void/circuitjs1/actions/runs/49609046633) at a945e7a: 253 unit passed (2 skipped), 11 simulator smoke, identity/nativeTopology/revisionAppend, existing bridge/runtime/proxy/FPK all passed. No release overwrite.
+
+## Unreleased engineering foundation — slice 3
+
+- Net-centric build on empty paused circuit, reviewed scalar components, native pin geometry, deterministic spaced default placement, whole-plan validation and one append.
+- Revision-guarded connect, explicit scalar label removal with narrow native cleanup constraints.
+- Bounded page-local design snapshots/restore and UID-based native design diff; new design-only serializer omits dynamic dumpXmlState and drifting external scopes. Full native restore, not a solver checkpoint.
+- Added unit tests and browser regressions for invalid build, actual divider solve, restore/diff/reconnect, and dynamic RC comparison. Pending CI; full mixed structural patch, copy/undo UI and electrical DRC still deferred.

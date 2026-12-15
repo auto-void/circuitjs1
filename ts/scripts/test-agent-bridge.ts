@@ -213,7 +213,60 @@ try {
         a.updateComponent(switchSource.id,{maxVoltage:0});
         const off=await a.simulateTransient({duration:.001,mode:"fast",signals:[swSig],measurements:[{signal:swSig,metrics:["mean","min","max"]}]});
         check(off.targetReached&&["mean","min","max"].every(k=>Math.abs(off.measurements[0].values[k]-5/1000090)<1e-8),"off leakage and transition "+JSON.stringify(off.measurements));
-        return {first,second,count,dc:run3.measurements[0].values,ac:acMetrics,knowledge:"PASS",validation:"PASS",complexEdit:"PASS",preview:"PASS",switchPower:"PASS",timerFree:"PASS",continuation:"PASS",diodeModels:"PASS",modelFamilies:"PASS",parameterPatch:"PASS",identity:"PASS",nativeTopology:"PASS",revisionAppend:"PASS",interactive:ac.performance,fast:fastAc.performance};
+        // Net-centric build, actual solver, snapshots and semantic diff.
+        await a.loadCircuit('<cir ts="5e-6"/>',"strict");
+        const empty=a.getDesign({pause:true}),emptyXml=a.getCircuit();
+        const buildComponents=[
+            {ref:"V1",type:"DCVoltageElm",parameters:{maxVoltage:6}},
+            {ref:"R1",type:"ResistorElm",parameters:{resistance:1000}},
+            {ref:"R2",type:"ResistorElm",parameters:{resistance:2000}},
+            {ref:"G1",type:"GroundElm"}
+        ];
+        const buildNets=[
+            {name:"VIN_BUILD",pins:[{ref:"V1",pin:1},{ref:"R1",pin:0}]},
+            {name:"OUT_BUILD",pins:[{ref:"R1",pin:1},{ref:"R2",pin:0}]},
+            {name:"GND_BUILD",pins:[{ref:"V1",pin:0},{ref:"R2",pin:1},{ref:"G1",pin:0}]}
+        ];
+        let badBuild=false;try{await a.buildCircuit({expectedRevision:empty.revision,components:buildComponents,nets:[...buildNets,{name:"INVALID",pins:[{ref:"R2",pin:99}]}]});}catch{badBuild=true;}
+        check(badBuild&&a.getCircuit()===emptyXml&&a.listComponents().length===0,"invalid build leaves empty design unchanged");
+        const built=await a.buildCircuit({expectedRevision:empty.revision,components:buildComponents,nets:buildNets});
+        check(built.applied&&built.components.length===4&&built.labels.length===7,"structured net build");
+        const builtRun=await a.simulateTransient({duration:.001,start:"reset",mode:"fast",signals:["V(OUT_BUILD)"],measurements:[{signal:"V(OUT_BUILD)",metrics:["mean"]}]});
+        check(builtRun.targetReached&&Math.abs(builtRun.measurements[0].values.mean-4)<.02,"real built divider");
+        const base=a.saveSnapshot("divider",true),baseId=base.snapshot.snapshotId;
+        check(base.xml.includes("agent_uid")&&a.listSnapshots().length===1,"snapshot capture");
+        const baseDesign=a.getDesign(),topId=built.components.find(e=>e.ref==="R1").uid;
+        const changedDesign=a.patchCircuit(baseDesign.revision,[{op:"set_parameters",id:topId,parameters:{resistance:2000}}]);
+        const delta=a.diffCircuit(baseId).delta;
+        check(!delta.equal&&delta.counts.changed===1&&delta.changed[0].uid===topId&&delta.changed[0].fields.includes("r")&&delta.counts.added===0&&delta.counts.removed===0,"UID-based parameter diff");
+        const other=a.saveSnapshot("changed");
+        check(a.diffCircuit(baseId,other.snapshot.snapshotId).delta.counts.changed===1,"snapshot to snapshot diff");
+        let restoreConflict=false;try{await a.restoreSnapshot(baseId,baseDesign.revision);}catch(e){restoreConflict=String(e).includes("REVISION_CONFLICT");}
+        check(restoreConflict,"stale restore rejected");
+        const restoredBuild=await a.restoreSnapshot(baseId,changedDesign.revision);
+        check(restoredBuild.restored&&restoredBuild.matchesSavedDesign&&a.diffCircuit(baseId).delta.equal,"native restore and design equality "+JSON.stringify(restoredBuild.delta));
+        const rebuiltRun=await a.simulateTransient({duration:.001,start:"reset",mode:"fast",signals:["V(OUT_BUILD)"],measurements:[{signal:"V(OUT_BUILD)",metrics:["mean"]}]});
+        check(rebuiltRun.targetReached&&Math.abs(rebuiltRun.measurements[0].values.mean-4)<.02,"restored circuit solves");
+        const liveBuild=a.getDesign(),outLabel=built.labels.find(e=>e.name==="OUT_BUILD");
+        const outLabels=a.listComponents().filter(e=>e.label==="OUT_BUILD");
+        let mixedDelete=false;try{a.disconnectLabels(liveBuild.revision,[outLabel.uid,topId]);}catch{mixedDelete=true;}
+        check(mixedDelete&&a.getDesign().revision===liveBuild.revision,"invalid label removal is nonmutating");
+        const disconnected=a.disconnectLabels(liveBuild.revision,[outLabels[0].uid]);
+        check(disconnected.applied&&a.diffCircuit(baseId).delta.counts.removed===1,"explicit label removal diff");
+        const r1Port=a.listComponents().find(e=>e.uid===topId);
+        const remainingOut=a.listComponents().find(e=>e.label==="OUT_BUILD");
+        const missingPort=r1Port.ports[1].x===remainingOut.ports[0].x&&r1Port.ports[1].y===remainingOut.ports[0].y?{id:"R2",pin:0}:{id:"R1",pin:1};
+        const recon=a.connect([missingPort],"OUT_BUILD",disconnected.revision);
+        check(recon.added.length===1,"revision-checked reconnect by ref");
+        const reconnected=await a.simulateTransient({duration:.001,mode:"fast",start:"reset",signals:["V(OUT_BUILD)"],measurements:[{signal:"V(OUT_BUILD)",metrics:["mean"]}]});
+        check(reconnected.targetReached&&Math.abs(reconnected.measurements[0].values.mean-4)<.02,"reconnected circuit solves");
+        // Native saved capacitor voltages change during simulation, but not
+        // the design-only comparison. Explicitly test with a dynamic RC fixture.
+        await a.loadCircuit('<cir ts="5e-6"><R x="64 64 64 32" f="0" wf="0" maxv="5"/><r x="64 64 160 64" f="0" r="1000"/><c x="160 64 160 160" f="2" c="0.000001" iv="0" sr="0"/><g x="160 160 160 192" f="0"/><ln x="160 64 208 64" f="0" te="RC_OUT"/></cir>',"strict");
+        const rcBase=a.saveSnapshot("RC design");
+        const rcRun=await a.simulateTransient({duration:.005,mode:"fast",start:"reset",signals:["V(RC_OUT)"],measurements:[{signal:"V(RC_OUT)",metrics:["max"]}]});
+        check(rcRun.targetReached&&rcRun.measurements[0].values.max>4.9&&a.diffCircuit(rcBase.snapshot.snapshotId).delta.equal,"dynamic capacitor state excluded from design diff");
+        return {first,second,count,dc:run3.measurements[0].values,ac:acMetrics,knowledge:"PASS",validation:"PASS",complexEdit:"PASS",preview:"PASS",switchPower:"PASS",timerFree:"PASS",continuation:"PASS",diodeModels:"PASS",modelFamilies:"PASS",parameterPatch:"PASS",identity:"PASS",nativeTopology:"PASS",revisionAppend:"PASS",structuredBuild:"PASS",designSnapshot:"PASS",designDiff:"PASS",labelEdit:"PASS",interactive:ac.performance,fast:fastAc.performance};
     })()`);
     console.log("Agent bridge smoke PASS", result);
 } finally {
