@@ -58,7 +58,7 @@ export function makeCircuitRuntime(api: ReturnType<AgentCircuitAPI["publicAPI"]>
                 const allowed=["type","xmlType","parameters","ports","label","current"];
                 if(!Array.isArray(args.fields)||!args.fields.every(f=>typeof f==="string"&&allowed.includes(f)))throw Error("Invalid fields projection");
                 const fields=new Set(["id",...args.fields]);
-                return all.map(e=>Object.fromEntries(Object.entries(e).filter(([key])=>fields.has(key))));
+                return all.map((e:Record<string,unknown>)=>Object.fromEntries(Object.entries(e).filter(([key])=>fields.has(key))));
             }
             case "add_components": return api.addComponentsAsync(args.components as Parameters<typeof api.addComponentsAsync>[0],signal);
             case "update_component": return api.updateComponent(args.id as string,args.parameters as Parameters<typeof api.updateComponent>[1]);
