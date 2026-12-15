@@ -65,6 +65,19 @@ try {
         check(patchedRun.targetReached&&Math.abs(patchedRun.measurements[0].values.mean-3.75)<.02,"batched divider simulation");
         a.updateComponent(r1,{resistance:1000});
         a.updateComponent(r2,{resistance:3000});
+        const topo=await a.simulateTransient({duration:.001,mode:"fast",signals:["V(VOUT)"]});
+        check(topo.targetReached,"topology fixture simulation");
+        const graph=a.queryTopology(),outNet=graph.nets.find(n=>n.terminals.some(p=>p.label==="VOUT"));
+        check(graph.available&&outNet&&outNet.terminals.some(p=>p.id===r1&&p.pin===1)&&outNet.terminals.some(p=>p.id===r2&&p.pin===0),"native labeled-node closure");
+        check(graph.nets.some(n=>n.ground&&n.terminals.some(p=>p.id===r2&&p.pin===1)),"native ground closure");
+        const ident=a.getDesign(),r1Identity=ident.components.find(e=>e.id===r1);
+        const renamed=a.patchCircuit(ident.revision,[{op:"set_ref",id:r1Identity.uid,ref:"DIVIDER_TOP"}]);
+        check(a.listComponents().find(e=>e.id===r1).ref==="DIVIDER_TOP","persistent UID target and ref rename");
+        let duplicateRef=false;try{a.patchCircuit(renamed.revision,[{op:"set_ref",id:r2,ref:"DIVIDER_TOP"}]);}catch{duplicateRef=true;}
+        check(duplicateRef,"duplicate resulting ref rejected");
+        check(!a.queryTopology().available,"stale topology after patch not exposed");
+        let staleAppend=false;try{await a.addComponentsAsync([{type:"ResistorElm",x:512,y:64,x2:576,y2:64,parameters:{resistance:1000}}],undefined,ident.revision);}catch(e){staleAppend=String(e).includes("REVISION_CONFLICT");}
+        check(staleAppend,"stale revision append rejected");
         const run3=await a.simulateTransient({duration:.002,start:"reset",signals:["V(VOUT)","I("+r2+")","P("+r2+")"],measurements:[{name:"dc",signal:"V(VOUT)",window:[.0005,.0015],metrics:["mean","rms","min","max","peakToPeak"]},{signal:"I("+r2+")",metrics:["mean"]},{signal:"P("+r2+")",metrics:["mean"]}]});
         check(run3.reason==="complete"&&run3.targetReached&&run3.acceptedSteps>100,JSON.stringify(run3));
         check(Math.abs(run3.measurements[0].values.mean-3.75)<.02,JSON.stringify(run3.measurements));
@@ -170,12 +183,23 @@ try {
         check(byId(behavior).parameters.expression==="3*a"&&byId(sw).parameters.inverted===true,"live update");
         let badExpression=false;try{a.updateComponent(behavior,{expression:"integ(a)"});}catch{badExpression=true;}
         check(badExpression&&byId(behavior).parameters.expression==="3*a","invalid expression rejected before edit");
+        const priorIdentity=a.listComponents().map(e=>({id:e.id,uid:e.uid,ref:e.ref}));
         const roundtrip=a.getCircuit();
         const validated=a.validateCircuit(roundtrip,false);
         check(validated.valid,JSON.stringify(validated.issues));
         await a.loadCircuit(roundtrip,"compatible");
         const restored=a.listComponents();
+        check(restored.length===6&&restored.every(x=>/^u[0-9a-f]{32}$/.test(x.uid))&&new Set(restored.map(x=>x.uid)).size===6,"persistent identity format/uniqueness");
         check(restored.find(x=>x.type==="VCVSElm").parameters.expression==="3*a"&&restored.find(x=>x.type==="AnalogSwitch2Elm").parameters.inverted===true,"native XML roundtrip retains complex parameters");
+        check(priorIdentity.every((e,i)=>restored[i].uid===e.uid&&restored[i].ref===e.ref&&restored[i].id!==e.id),"full XML preserves uid/ref but invalidates live IDs");
+        const duplicateXml='<cir><r x="0 0 64 0" r="100" agent_uid="u00000000000000000000000000000001" agent_ref="RESISTOR_1"/><r x="0 64 64 64" r="200" agent_uid="u00000000000000000000000000000001" agent_ref="RESISTOR_1"/></cir>';
+        check(!a.validateCircuit(duplicateXml,false).valid,"duplicate identity preflight");
+        await a.loadCircuit(duplicateXml,"none");
+        const repaired=a.listComponents();
+        check(repaired.length===2&&repaired[0].uid==="u00000000000000000000000000000001"&&repaired[0].ref==="RESISTOR_1"&&repaired[0].uid!==repaired[1].uid&&repaired[0].ref!==repaired[1].ref,"permissive native import repairs duplicate identities");
+        const preAppend=a.getDesign({pause:true});
+        const appended=await a.addComponentsAsync([{type:"ResistorElm",x:160,y:64,x2:224,y2:64,parameters:{resistance:300}}],undefined,preAppend.revision);
+        check(appended.length===1&&a.listComponents().length===3&&a.listComponents()[0].uid===repaired[0].uid,"revision-checked structural append");
         // Switch current sign, off leakage and power from a real solved circuit.
         await a.loadCircuit('<cir ts="5e-6"><R x="64 64 64 32" f="0" wf="0" maxv="5"/><as x="64 64 192 64" f="0" ron="10" roff="1000000" th="2.5"/><R x="128 80 128 112" f="0" wf="0" maxv="5"/><r x="192 64 192 160" f="0" r="90"/><g x="192 160 192 192" f="0"/></cir>',"strict");
         const switchElm=a.listComponents().find(e=>e.type==="AnalogSwitchElm");
@@ -189,7 +213,7 @@ try {
         a.updateComponent(switchSource.id,{maxVoltage:0});
         const off=await a.simulateTransient({duration:.001,mode:"fast",signals:[swSig],measurements:[{signal:swSig,metrics:["mean","min","max"]}]});
         check(off.targetReached&&["mean","min","max"].every(k=>Math.abs(off.measurements[0].values[k]-5/1000090)<1e-8),"off leakage and transition "+JSON.stringify(off.measurements));
-        return {first,second,count,dc:run3.measurements[0].values,ac:acMetrics,knowledge:"PASS",validation:"PASS",complexEdit:"PASS",preview:"PASS",switchPower:"PASS",timerFree:"PASS",continuation:"PASS",diodeModels:"PASS",modelFamilies:"PASS",parameterPatch:"PASS",interactive:ac.performance,fast:fastAc.performance};
+        return {first,second,count,dc:run3.measurements[0].values,ac:acMetrics,knowledge:"PASS",validation:"PASS",complexEdit:"PASS",preview:"PASS",switchPower:"PASS",timerFree:"PASS",continuation:"PASS",diodeModels:"PASS",modelFamilies:"PASS",parameterPatch:"PASS",identity:"PASS",nativeTopology:"PASS",revisionAppend:"PASS",interactive:ac.performance,fast:fastAc.performance};
     })()`);
     console.log("Agent bridge smoke PASS", result);
 } finally {

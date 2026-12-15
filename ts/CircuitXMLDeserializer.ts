@@ -28,6 +28,7 @@ import { CustomLogicModel } from "./CustomLogicModel";
 import { PinLayoutModel } from "./PinLayoutModel";
 import { Scope } from "./Scope";
 import { HookRegistry } from "./HookRegistry";
+import { restoreIdentity,UID_ATTR,REF_ATTR } from "./agent/AgentIdentity";
 
 export class CircuitXMLDeserializer {
     app: CirSim;
@@ -61,7 +62,7 @@ export class CircuitXMLDeserializer {
             this.app.setGrid();
         }
 
-        this.readElements(root, (readFlags & CircuitLoader.RC_SUBCIRCUITS) !== 0);
+        this.readElements(root, (readFlags & CircuitLoader.RC_SUBCIRCUITS) !== 0, (readFlags & CircuitLoader.RC_RETAIN) === 0 && !this.app.isEditingContext());
         this.app.loader.finishReadCircuit(readFlags);
     }
 
@@ -73,7 +74,7 @@ export class CircuitXMLDeserializer {
     }
 
     // subcircuitsOnly: read only the subcircuit model definitions
-    readElements(root: Element, subcircuitsOnly: boolean = false): void {
+    readElements(root: Element, subcircuitsOnly: boolean = false, preserveIdentity: boolean = false): void {
         const children = root.childNodes;
 
         for (let i = 0; i < children.length; i++) {
@@ -190,6 +191,7 @@ export class CircuitXMLDeserializer {
             // circuit is stamped, which doesn't happen while the simulation is stopped)
             elm.allocNodes();
             elm.setPositionFromXml(elem);
+            restoreIdentity(elm,elem.getAttribute(UID_ATTR),elem.getAttribute(REF_ATTR),preserveIdentity);
             this.app.elmList.push(elm);
         }
     }

@@ -25,6 +25,7 @@
 import { CirSim } from "./CirSim";
 import { CircuitElm } from "./CircuitElm";
 import { CircuitXMLDeserializer } from "./CircuitXMLDeserializer";
+import { ensureIdentities,identityOf,UID_ATTR,REF_ATTR } from "./agent/AgentIdentity";
 
 export class CircuitXMLSerializer {
     app: CirSim;
@@ -134,6 +135,8 @@ export class CircuitXMLSerializer {
         if (sim.solverType !== 0)
             CircuitXMLSerializer.dumpAttr(root, "st", sim.solverType);
 
+        const saveIdentity=!comparing&&!this.app.isEditingContext();
+        if(saveIdentity)ensureIdentities(this.app.elmList);
         for (const ce of this.app.elmList) {
             const elem = doc.createElement(ce.getXmlDumpType());
             ce.dumpXml(doc, elem);
@@ -141,6 +144,11 @@ export class CircuitXMLSerializer {
                 ce.dumpXmlState(doc, elem);
             else
                 this.removeSliderControlledAttrs(ce, elem, doc);
+            if(saveIdentity){
+                const identity=identityOf(ce);
+                elem.setAttribute(UID_ATTR,identity.uid);
+                elem.setAttribute(REF_ATTR,identity.ref);
+            }
             root.appendChild(elem);
         }
         const sm = this.app.scopeManager;

@@ -43,3 +43,12 @@
 - Tests added for family/order/scope, lazy registry, native divider batch and stale revision. Pending CI; software release remains 0.1.9.
 
 - CI [#23](https://github.com/auto-void/circuitjs1/actions/runs/49605506116) stopped at TypeScript TS7031: get_design destructured an implicitly any component list. Declare typed ComponentRecord/PortRecord at the bridge boundary, retaining strict checking and unchanged tool payload. Feature tests had not run in #23; fix requires a new CI pass.
+
+
+- CI [#24](https://github.com/auto-void/circuitjs1/actions/runs/49606227926) at 621a2cf: build, 251 unit tests passed (2 skipped), 11 simulator smoke tests, modelFamilies and parameterPatch bridge, runtime/proxy/FPK all passed. Existing 0.1.9 release unchanged.
+
+## Unreleased engineering foundation — slice 2
+
+- Top-level persistent UID/ref metadata in full native XML with duplicate/format validation and permissive repair; retain/paste identity reset and comparison-dump exclusion. Old live IDs and current revision contract preserved.
+- Revision-checked ref rename and append, native analyzed scalar topology query (unavailable if stale, bus omitted).
+- Added identity unit tests and native roundtrip, duplicate import, labeled/ground topology, stale revision/append browser tests. Full UI copy/undo verification, nested identity, full structural transaction and semantic diff still deferred. Pending CI.

@@ -1,4 +1,5 @@
 import { ExprParser } from "../Expr";
+import {UID_ATTR,REF_ATTR,validUid,validRef} from "./AgentIdentity";
 import { ModelReferenceValidator,lookupGlobalModel,referencesFor,type GlobalModelLookup } from "./AgentModelKnowledge";
 
 // Curated from the native serializers, pin geometry and stamp/doStep methods.
@@ -111,7 +112,7 @@ export function validateCircuit(text:unknown,registered:ReadonlyMap<string,strin
     if(root.tagName!=="cir"||doc.getElementsByTagName("parsererror").length){push("error","INVALID_XML",root.tagName,"Expected well-formed <cir> XML");return report("xml");}
     const checkAttrs=(el:Element,rules:Record<string,Rule>,idx?:number,geometry=false)=>{
         for(const a of Array.from(el.attributes)){
-            if(geometry&&a.name==="x")continue;
+            if(geometry&&["x",UID_ATTR,REF_ATTR].includes(a.name))continue;
             if(!Object.hasOwn(rules,a.name)){push("error","UNKNOWN_ATTRIBUTE",el.tagName,"Unknown attribute "+a.name+"; allowed: "+Object.keys(rules).join(", ")+(geometry?", x":""),idx,a.name);continue;}
             const rule=rules[a.name];let err=checkValue(rule,xmlValue(rule,a.value));
             // Native XML accepts waveform 7; this is not an editable structured waveform.
@@ -127,12 +128,20 @@ export function validateCircuit(text:unknown,registered:ReadonlyMap<string,strin
     const children=Array.from(root.children);totalElements=children.length;
     if(children.length>10000){push("error","TOO_MANY_ELEMENTS","cir","Maximum 10000 direct XML children");return report("xml");}
     const modelReferences=new ModelReferenceValidator(lookup,strict);
+    const uids=new Set<string>(),refs=new Set<string>();
     for(let i=0;i<children.length;i++){
         const el=children[i],tag=el.tagName,idx=i+1,s=Object.hasOwn(byXml,tag)?byXml[tag]:undefined;
         for(const issue of modelReferences.inspect(el))push(issue.severity,issue.code,tag,issue.message,idx,issue.attribute);
         if(tag==="dm"){checkedElements++;checkAttrs(el,modelDm,idx);continue;}
         if(auxTags.has(tag)){unreviewedElements++;push(strict?"error":"warning","UNREVIEWED_AUXILIARY",tag,"Native auxiliary/model element not covered by schema",idx);continue;}
         if(!registered.has(tag)){push("error","UNKNOWN_ELEMENT",tag,"Unknown native XML element type",idx);continue;}
+        for(const [attribute,valid,seen] of [[UID_ATTR,validUid,uids],[REF_ATTR,validRef,refs]] as const){
+            const value=el.getAttribute(attribute);
+            if(value===null)continue;
+            if(!valid(value))push("error","INVALID_COMPONENT_IDENTITY",tag,"Invalid "+attribute,idx,attribute);
+            else if(seen.has(value))push("error","DUPLICATE_COMPONENT_IDENTITY",tag,"Duplicate "+attribute+": "+value,idx,attribute);
+            else seen.add(value);
+        }
         const coords=el.getAttribute("x")?.split(" ");
         if(!coords||coords.length!==4||coords.some(v=>!/^[-+]?\d+$/.test(v)||!Number.isSafeInteger(Number(v))||Math.abs(Number(v))>1e6))push("error","INVALID_COORDINATES",tag,"x must contain four space-separated integer coordinates",idx,"x");
         else if(tag!=="x"&&Number(coords[0])===Number(coords[2])&&Number(coords[1])===Number(coords[3]))push("error","ZERO_LENGTH",tag,"Identical component endpoints",idx,"x");

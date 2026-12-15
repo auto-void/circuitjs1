@@ -1,6 +1,8 @@
 import { ElementFactory } from "../ElementFactory";
 import { DiodeModel } from "../DiodeModel";
 import {listModels,referencesFor} from "./AgentModelKnowledge";
+import {ensureIdentities,identityOf,setElementRef,validUid,validRef} from "./AgentIdentity";
+import {CircuitNode} from "../CircuitNode";
 import { Scope } from "../Scope";
 import {makeRunProfile,summarizeProfile,type RunMode} from "./AgentRunProfile";
 import { CirSim } from "../CirSim";
@@ -19,10 +21,10 @@ type PortRecord = {
     pin:number; name?:string; x:number|null; y:number|null; z:number; width:number; voltage:number|null;
 };
 type ComponentRecord = {
-    id:string; type:string; xmlType:string; parameters:Record<string,ParameterValue|null>;
+    id:string; uid:string; ref:string; type:string; xmlType:string; parameters:Record<string,ParameterValue|null>;
     ports:PortRecord[]; label:string|null; current:number|null;
 };
-type ParameterPatch={op:"set_parameters";id:string;parameters:Record<string,ParameterValue>};
+type ParameterPatch={op:"set_parameters";id:string;parameters:Record<string,ParameterValue>}|{op:"set_ref";id:string;ref:string};
 type ValidationMode="none"|"compatible"|"strict";
 function requireCondition(ok: unknown, message: string): asserts ok { if (!ok) throw new Error(message); }
 function numberOrNull(value: unknown): number | null { return typeof value === "number" && Number.isFinite(value) ? value : null; }
@@ -84,6 +86,14 @@ export class AgentCircuitAPI {
         requireCondition(elm, "Unknown or stale component ID: " + id);
         return elm;
     }
+    private findTarget(target:string):any{
+        // The old eN namespace remains live-only. Persistent UIDs and refs are
+        // explicit alternatives for revision-guarded edits, not implicit signal aliases.
+        if(!validUid(target)&&!validRef(target))return this.find(target);
+        const elm=this.app.elmList.find((e:any)=>{const i=identityOf(e);return i.uid===target||i.ref===target;});
+        requireCondition(elm,"Unknown component uid/ref: "+target);
+        return elm;
+    }
     private editable(): void {
         requireCondition(!this.busy, "An agent operation is already running");
         requireCondition(this.app.ui.subcircuitStack.length === 0 && !this.app.isEditingContext(), "Return to the top-level circuit before editing");
@@ -108,6 +118,7 @@ export class AgentCircuitAPI {
         };
     }
     listComponents(): ComponentRecord[] {
+        ensureIdentities(this.app.elmList);
         const s = this.status();
         const measured = !s.analysisPending && !s.error && !this.app.sim.needsStamp && (s.time ?? 0) > 0;
         return this.app.elmList.map((e: any) => {
@@ -120,7 +131,7 @@ export class AgentCircuitAPI {
                 return {pin, ...(names[pin]?{name:names[pin]}:{}), x: p?.x ?? null, y: p?.y ?? null, z: p?.z ?? 0,
                     width: e.getPostWidth(pin), voltage: measured ? numberOrNull(e.getPostVoltage(pin)) : null};
             });
-            return {id: this.id(e), type, xmlType: e.getXmlDumpType(), parameters, ports,
+            return {id: this.id(e), ...identityOf(e), type, xmlType: e.getXmlDumpType(), parameters, ports,
                 label: e.isLabeledNodeElm() ? e.getName() : null,
                 current: measured ? numberOrNull(e.getCurrent()) : null};
         });
@@ -129,6 +140,7 @@ export class AgentCircuitAPI {
         // Exact native serialization plus live object identity sequence. This is
         // intentionally conservative: saved dynamic values can change the token.
         // It is not a full solver-state hash or a persistent design revision.
+        ensureIdentities(this.app.elmList);
         const xml:string=this.app.dumpCircuit();
         requireCondition(xml.length<=2_000_000,"Design XML exceeds 2 MB revision budget");
         const ids:string[]=this.app.elmList.map((e:any)=>this.id(e));
@@ -145,7 +157,7 @@ export class AgentCircuitAPI {
         requireCondition(!this.app.simIsRunning(),"Pause the simulator first or request pause:true");
         const snapshot=this.observeDesign();
         return {revision:snapshot.revision,revisionScope:"current page, exact native XML and live IDs; saved state changes may invalidate token",componentCount:snapshot.ids.length,
-            components:this.listComponents().map(({id,type,xmlType,parameters,ports,label})=>({id,type,xmlType,parameters,ports:ports.map(({voltage,...p})=>p),label,batchEditable:batchParameterNames(type)})),
+            components:this.listComponents().map(({id,uid,ref,type,xmlType,parameters,ports,label})=>({id,uid,ref,type,xmlType,parameters,ports:ports.map(({voltage,...p})=>p),label,batchEditable:batchParameterNames(type)})),
             ...(options.includeXml?{xml:snapshot.xml}:{}),state:"paused"};
     }
     patchCircuit(expectedRevision:string,operations:ParameterPatch[]){
@@ -153,12 +165,16 @@ export class AgentCircuitAPI {
         requireCondition(!this.app.simIsRunning(),"Pause the simulator before patching");
         requireCondition(typeof expectedRevision==="string"&&expectedRevision===this.observeDesign().revision,"REVISION_CONFLICT: inspect get_design again before patching");
         requireCondition(Array.isArray(operations)&&operations.length>=1&&operations.length<=256,"Expected 1..256 patch operations");
-        const seen=new Set<string>();
+        const seen=new Set<object>();
         const plan=operations.map((op,index)=>{
-            requireCondition(op&&op.op==="set_parameters"&&typeof op.id==="string","Unsupported patch operation at "+index+"; initial slice supports set_parameters only");
-            requireCondition(!seen.has(op.id),"Duplicate component in patch; combine parameters for "+op.id);
-            seen.add(op.id);
-            const elm=this.find(op.id),type=elm.getClassName();
+            requireCondition(op&&(op.op==="set_parameters"||op.op==="set_ref")&&typeof op.id==="string","Unsupported patch operation at "+index);
+            const elm=this.findTarget(op.id),type=elm.getClassName(),id=this.id(elm),oldRef=identityOf(elm).ref;
+            requireCondition(!seen.has(elm),"Duplicate component in patch; combine edits for "+op.id);
+            seen.add(elm);
+            if(op.op==="set_ref"){
+                requireCondition(validRef(op.ref),"Expected uppercase component ref (letters, digits, underscore; <=64 characters)");
+                return {id,elm,writes:[] as {property:string;old:number;value:number}[],oldRef,newRef:op.ref};
+            }
             validateParameters(type,op.parameters,elm);
             const names=Object.keys(op.parameters);
             requireCondition(names.length>0,"Empty parameter patch");
@@ -170,20 +186,23 @@ export class AgentCircuitAPI {
                 requireCondition(typeof old==="number"&&Number.isFinite(old)&&typeof value==="number","Unexpected native parameter representation: "+name);
                 return {property,old,value};
             });
-            return {id:op.id,elm,writes};
+            return {id,elm,writes,oldRef,newRef:oldRef};
         });
+        const proposedRefs=new Map(plan.map(p=>[p.elm,p.newRef]));
+        const finalRefs=new Set<string>();
+        for(const elm of this.app.elmList){const ref=proposedRefs.get(elm)??identityOf(elm).ref;requireCondition(!finalRefs.has(ref),"Duplicate resulting component ref: "+ref);finalRefs.add(ref);}
         // All foreseeable schema, stale-ID, duplicate, capability and revision
         // failures have been checked before writing any live property.
         this.app.undoManager?.pushUndo();
         try{
-            for(const item of plan)for(const w of item.writes)item.elm[w.property]=w.value;
-            for(const item of plan)item.elm.setPoints();
+            for(const item of plan){for(const w of item.writes)item.elm[w.property]=w.value;if(item.newRef!==item.oldRef)setElementRef(item.elm,item.newRef);}
+            for(const item of plan)if(item.writes.length)item.elm.setPoints();
             this.app.setStopElm(null,null);
             this.app.needAnalyze();
         }catch(e){
-            for(const item of plan)for(const w of item.writes)item.elm[w.property]=w.old;
+            for(const item of plan){for(const w of item.writes)item.elm[w.property]=w.old;if(item.newRef!==item.oldRef)setElementRef(item.elm,item.oldRef);}
             let rollbackError:string|null=null;
-            try{for(const item of plan)item.elm.setPoints();this.app.needAnalyze();}
+            try{for(const item of plan)if(item.writes.length)item.elm.setPoints();this.app.needAnalyze();}
             catch(err){rollbackError=err instanceof Error?err.message:String(err);}
             this.observedDesign=null;
             throw Error("PATCH_COMMIT_ERROR: parameter values restored; native dynamic state is not a checkpoint. "+String(e)+(rollbackError?"; geometry/restamp recovery failed: "+rollbackError:""));
@@ -194,9 +213,38 @@ export class AgentCircuitAPI {
         this.observedDesign=null;
         return {applied:true,revision:this.observeDesign().revision,updatedIds:plan.map(p=>p.id),statePolicy:"native parameter writes; paused and marked for reanalysis; not a solver checkpoint",warnings};
     }
+    queryTopology(){
+        this.editable();
+        requireCondition(!this.app.simIsRunning(),"Pause before querying topology");
+        const s=this.status(),sim=this.app.sim;
+        if(s.analysisPending||s.error||sim.needsStamp||this.app.consoleExceptionOccurred||!(s.time!==null&&s.time>0))
+            return {available:false,reason:"Run a successful transient after the last circuit edit; native node analysis is not current",nets:[],omitted:[]};
+        const design=this.observeDesign();
+        type Terminal={id:string;uid:string;ref:string;pin:number;label:string|null};
+        type Net={netId:string;nativeIndex:number;ground:boolean;terminals:Terminal[]};
+        const nets=new Map<object,Net>(),nativeNodes=new Set(sim.nodeList),omitted:{uid:string;ref:string;reason:string}[]=[];
+        let totalPins=0;
+        for(const elm of this.app.elmList){
+            const identity=identityOf(elm),count=elm.getPostCount();
+            totalPins+=count;
+            requireCondition(totalPins<=20000,"Topology exceeds 20000 external port budget");
+            if(Array.from({length:count},(_,i)=>elm.getPostWidth(i)).some(w=>w!==1)){omitted.push({...identity,reason:"Bus/mixed-width element not covered by scalar topology"});continue;}
+            for(let pin=0;pin<count;pin++){
+                const node=elm.getNode(pin);
+                if(!node||(!nativeNodes.has(node)&&node!==CircuitNode.ground)){omitted.push({...identity,reason:"Pin "+pin+" has no current native solver node"});continue;}
+                let net=nets.get(node);
+                if(!net){net={netId:"n"+node.index,nativeIndex:node.index,ground:node===CircuitNode.ground,terminals:[]};nets.set(node,net);}
+                net.terminals.push({id:this.id(elm),...identity,pin,label:elm.isLabeledNodeElm()?elm.getName():null});
+            }
+        }
+        return {available:true,revision:design.revision,source:"native analyzed scalar node objects",netIdScope:"current native analysis only",fullyCovered:omitted.length===0,
+            nets:Array.from(nets.values()).sort((a,b)=>a.nativeIndex-b.nativeIndex),omitted,
+            unconnectedSeedIndices:Array.isArray(sim.unconnectedNodes)?[...sim.unconnectedNodes]:[],
+            limitations:"External scalar pins only. Native unconnected seeds are diagnostic hints, not an exhaustive DRC or proof of floating. Bus and unassigned ports omitted; no coordinate-based guesses."};
+    }
     catalog() {
         return { structured: structuredRules, reviewedTypes:Object.keys(specs), xmlTypes: Array.from(CirSim.xmlDumpTypeMap, ([xmlType, type]) => ({xmlType, type})),
-            lazyTypes: ElementFactory.lazyClassNames(), modelFamilies:listModels(undefined,0,1).families.map(({models,...f})=>f), patchCapabilities:{operations:["set_parameters"],maxOperations:256,requiresPaused:true,requiresRevision:true} };
+            lazyTypes: ElementFactory.lazyClassNames(), modelFamilies:listModels(undefined,0,1).families.map(({models,...f})=>f), patchCapabilities:{operations:["set_parameters","set_ref"],maxOperations:256,requiresPaused:true,requiresRevision:true} };
     }
     describeComponents(types:string[]){
         requireCondition(Array.isArray(types)&&types.length>=1&&types.length<=16&&types.every(t=>typeof t==="string"),"Expected 1..16 component types or XML tags");
@@ -211,8 +259,10 @@ export class AgentCircuitAPI {
         });
     }
     validateCircuit(text:string,strict=true){requireCondition(typeof strict==="boolean","strict must be boolean");return validateCircuit(text,CirSim.xmlDumpTypeMap,strict);}
-    async addComponentsAsync(specs:ComponentSpec[],signal?:AbortSignal){
+    async addComponentsAsync(specs:ComponentSpec[],signal?:AbortSignal,expectedRevision?:string){
         this.editable();
+        const checkRevision=()=>{if(expectedRevision!==undefined){requireCondition(!this.app.simIsRunning(),"Pause before revision-checked add");requireCondition(expectedRevision===this.observeDesign().revision,"REVISION_CONFLICT: inspect get_design again before adding");}};
+        checkRevision();
         requireCondition(Array.isArray(specs)&&specs.length>0&&specs.length<=256,"Expected 1..256 components");
         for(const s of specs){requireCondition(s&&typeof s.type==="string","Invalid component");validateParameters(s.type,s.parameters??{});}
         // Load native lazy classes without changing the live circuit. The runtime's
@@ -220,6 +270,7 @@ export class AgentCircuitAPI {
         this.busy=true;
         try{await ElementFactory.ensureLoaded(specs.map(s=>s.type==="VoltageElm"?"DCVoltageElm":s.type));signal?.throwIfAborted();}
         finally{this.busy=false;}
+        this.editable();checkRevision();signal?.throwIfAborted();
         return this.addComponents(specs);
     }
     private commit(additions: any[]): void {
@@ -555,7 +606,8 @@ export class AgentCircuitAPI {
     }
     publicAPI() {
         return {
-            version: 6,
+            version: 7,
+            queryTopology:()=>this.queryTopology(),
             listModels:(family?:string,offset?:number,limit?:number)=>listModels(family,offset,limit),
             getDesign:(options?:Parameters<AgentCircuitAPI["getDesign"]>[0])=>this.getDesign(options),
             patchCircuit:(expectedRevision:string,operations:ParameterPatch[])=>this.patchCircuit(expectedRevision,operations),
@@ -565,7 +617,7 @@ export class AgentCircuitAPI {
             describeComponents:(types:string[])=>this.describeComponents(types),
             describeExpressionLanguage:(expression?:string)=>describeExpressionLanguage(expression),
             validateCircuit:(text:string,strict?:boolean)=>this.validateCircuit(text,strict),
-            addComponentsAsync:(specs:ComponentSpec[],signal?:AbortSignal)=>this.addComponentsAsync(specs,signal),
+            addComponentsAsync:(specs:ComponentSpec[],signal?:AbortSignal,expectedRevision?:string)=>this.addComponentsAsync(specs,signal,expectedRevision),
             previewComponents:(specs:ComponentSpec[],signal?:AbortSignal)=>this.previewComponents(specs,signal),
             catalog: () => this.catalog(),
             listComponents: () => this.listComponents(),
