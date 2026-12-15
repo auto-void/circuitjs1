@@ -14,12 +14,12 @@ function json(res,status,data){
     res.writeHead(status,{"Content-Type":"application/json; charset=utf-8","Cache-Control":"no-store"});
     res.end(JSON.stringify(data));
 }
-function validOrigin(req){
+function validOrigin(req,gateway=false){
     if(req.headers["sec-fetch-site"]==="cross-site")return false;
     if(!req.headers.origin)return true;
     try {
         const u=new URL(req.headers.origin);
-        return ["http:","https:"].includes(u.protocol)&&u.host===req.headers.host;
+        return ["http:","https:"].includes(u.protocol)&&(u.host===req.headers.host||(gateway&&req.headers["sec-fetch-site"]==="same-origin"));
     }catch{return false;}
 }
 async function body(req,limit){
@@ -74,9 +74,11 @@ export function createAgentServer(options={}){
     const model=options.model??process.env.CPA_MODEL??"";
     const timeout=Number(options.timeoutMs??process.env.CPA_TIMEOUT_MS??1800000);
     if(!Number.isFinite(timeout)||timeout<100||timeout>7200000)throw Error("Invalid CPA_TIMEOUT_MS");
+    const prefix=options.gatewayPrefix??"";
+    const gateway=!!prefix;
     let active=0;
     async function chat(req,res){
-        if(!validOrigin(req))return json(res,403,{error:{message:"Cross-origin request rejected"}});
+        if(!validOrigin(req,gateway))return json(res,403,{error:{message:"Cross-origin request rejected"}});
         if(!url)return json(res,503,{error:{message:"CPA_BASE_URL is not configured on the server"}});
         if(!/^application\/json(?:;|$)/i.test(req.headers["content-type"]??""))return json(res,415,{error:{message:"Expected application/json"}});
         if(Number(req.headers["content-length"]??0)>MAX_REQUEST)return json(res,413,{error:{message:"Request too large"}});
@@ -122,7 +124,16 @@ export function createAgentServer(options={}){
     }
     const app=http.createServer(async(req,res)=>{
         try{
-            const pathname=decodeURIComponent(new URL(req.url,"http://localhost").pathname);
+            const parsed=new URL(req.url,"http://localhost");
+            let pathname=decodeURIComponent(parsed.pathname);
+            if(gateway){
+                if(pathname===prefix){res.writeHead(302,{Location:prefix+"/"+parsed.search});return res.end();}
+                if(pathname.startsWith(prefix+"/"))pathname=pathname.slice(prefix.length);
+                // fnOS forwards identity on its private Unix socket. Never enable this
+                // mode on a TCP listener; do not accept cross-site model requests.
+                if(pathname.startsWith("/api/")&&!req.headers["x-trim-uid"]&&!req.headers["x-trim-username"])
+                    return json(res,401,{error:{message:"请先登录 fnOS"}});
+            }
             if(pathname==="/api/agent/config"&&req.method==="GET")return json(res,200,{configured:!!url,model,timeoutMs:timeout});
             if(pathname==="/api/agent/chat"&&req.method==="POST")return await chat(req,res);
             if(pathname.startsWith("/api/"))return json(res,404,{error:{message:"Unknown API route"}});

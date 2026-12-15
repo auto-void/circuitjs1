@@ -1,0 +1,65 @@
+#!/bin/bash
+set -u
+ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+APP_DIR="${TRIM_APPDEST:-$ROOT/target}"
+DATA_DIR="${TRIM_PKGVAR:-$ROOT/var}"
+SERVER="$APP_DIR/server/fnos-gateway.mjs"
+SOCKET="$APP_DIR/app.sock"
+PID_FILE="$DATA_DIR/app.pid"
+LOG="$DATA_DIR/app.log"
+export PATH="/var/apps/nodejs_v22/target/bin:$PATH"
+mkdir -p "$DATA_DIR" || exit 1
+# A reused PID must never cause an unrelated process to be killed.
+running() {
+    [ -f "$PID_FILE" ] || return 1
+    PID="$(cat "$PID_FILE")"
+    case "$PID" in ''|*[!0-9]*) return 1;; esac
+    [ "$PID" -gt 1 ] || return 1
+    kill -0 "$PID" 2>/dev/null || return 1
+    [ -r "/proc/$PID/cmdline" ] || return 1
+    tr '\0' '\n' < "/proc/$PID/cmdline" | grep -Fxq "$SERVER"
+}
+fail() {
+    echo "$1" >> "$LOG"
+    if [ -n "${TRIM_TEMP_LOGFILE:-}" ]; then printf '%s\n' "$1" > "$TRIM_TEMP_LOGFILE"; fi
+    exit 1
+}
+start() {
+    if running; then [ -S "$SOCKET" ] && exit 0; fail "Process exists but gateway socket is unavailable"; fi
+    command -v node >/dev/null || fail "Node.js 22 runtime missing"
+    [ -f "$SERVER" ] && [ -f "$APP_DIR/www/circuitjs.html" ] || fail "Application files missing"
+    [ ! -e "$SOCKET" ] || [ -S "$SOCKET" ] || fail "Refusing to overwrite non-socket"
+    [ ! -S "$SOCKET" ] || rm -f "$SOCKET" || fail "Cannot remove stale socket"
+    export TRIM_APPDEST="$APP_DIR"
+    export TRIM_PKGVAR="$DATA_DIR"
+    nohup node "$SERVER" </dev/null >>"$LOG" 2>&1 &
+    child=$!
+    printf '%s\n' "$child" > "$PID_FILE"
+    for ((i=0;i<50;i++)); do
+        if running && [ -S "$SOCKET" ]; then exit 0; fi
+        kill -0 "$child" 2>/dev/null || break
+        sleep 0.2
+    done
+    if running; then kill -TERM "$PID" 2>/dev/null || true; fi
+    rm -f "$PID_FILE"
+    fail "CircuitJSAgent startup failed; inspect $LOG"
+}
+stop() {
+    if running; then
+        kill -TERM "$PID" 2>/dev/null || true
+        for ((i=0;i<50;i++)); do
+            running || break
+            sleep 0.2
+        done
+        if running; then kill -KILL "$PID" 2>/dev/null || true; fi
+    fi
+    rm -f "$PID_FILE"
+    [ ! -S "$SOCKET" ] || rm -f "$SOCKET"
+    exit 0
+}
+case "${1:-}" in
+    start) start;;
+    stop) stop;;
+    status) if running && [ -S "$SOCKET" ]; then exit 0; else exit 3; fi;;
+    *) echo "Usage: $0 {start|stop|status}"; exit 1;;
+esac
