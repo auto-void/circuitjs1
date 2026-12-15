@@ -5,6 +5,7 @@ import {ensureIdentities,identityOf,setElementRef,validUid,validRef,restoreIdent
 import {SnapshotStore,indexDesign,diffDesign,type DesignDelta,type SnapshotSummary} from "./AgentSnapshots";
 import {planPlacements,planNetLabels,validNetName,type BuildRequest,type BuildPort,type LabelPlacement} from "./AgentBuild";
 import {CircuitNode} from "../CircuitNode";
+import {analyzeStatic,type StaticElement,type StaticAnalysis} from "./AgentStaticAnalysis";
 import { Scope } from "../Scope";
 import {makeRunProfile,summarizeProfile,type RunMode} from "./AgentRunProfile";
 import { CirSim } from "../CirSim";
@@ -32,7 +33,21 @@ type TopologyOmission={uid:string;ref:string;reason:string};
 type TopologyResult=
     |{available:false;reason:string;nets:TopologyNet[];omitted:TopologyOmission[]}
     |{available:true;revision:string;source:string;netIdScope:string;fullyCovered:boolean;nets:TopologyNet[];omitted:TopologyOmission[];unconnectedSeedIndices:number[];limitations:string};
-type ParameterPatch={op:"set_parameters";id:string;parameters:Record<string,ParameterValue>}|{op:"set_ref";id:string;ref:string};
+type PatchComponent=ComponentSpec&{ref?:string};
+type PatchOperation=
+    |{op:"set_parameters";id:string;parameters:Record<string,ParameterValue>}
+    |{op:"set_ref";id:string;ref:string}
+    |{op:"add";component:PatchComponent}
+    |{op:"remove";id:string}
+    |{op:"replace";id:string;component:PatchComponent}
+    |{op:"move";id:string;dx:number;dy:number}
+    |{op:"connect";pins:Pin[];name:string};
+type PatchIdentity={id:string;uid:string;ref:string};
+type PatchResult={applied:true;revision:string|null;updatedIds:string[];added:PatchIdentity[];removed:PatchIdentity[];topologyChanged:boolean;warnings:string[];statePolicy:string};
+type DirectWrite={property:string;old:number;value:number};
+type Position={x:number;y:number;x2:number;y2:number};
+type LiveEdit={elm:any;id:string;oldRef:string;newRef:string;writes:DirectWrite[];move?:{dx:number;dy:number;before:Position;ports:{x:number;y:number;z:number;width:number}[]}};
+type AnalyzeResult=StaticAnalysis&{revision:string;source:string;limitations:string};
 type BuildResult={applied:true;revision:string|null;components:{id:string;uid:string;ref:string}[];labels:{id:string;uid:string;ref:string;name:string}[];warnings:string[];layout:string;statePolicy:string};
 type SnapshotSaveResult={snapshot:SnapshotSummary;evicted:string[];xml?:string;scope:string};
 type SnapshotDiffResult={baseSnapshotId:string;target:string;delta:DesignDelta;scope:string};
@@ -174,58 +189,219 @@ export class AgentCircuitAPI {
             components:this.listComponents().map(({id,uid,ref,type,xmlType,parameters,ports,label})=>({id,uid,ref,type,xmlType,parameters,ports:ports.map(({voltage,...p})=>p),label,batchEditable:batchParameterNames(type)})),
             ...(options.includeXml?{xml:snapshot.xml}:{}),state:"paused"};
     }
-    patchCircuit(expectedRevision:string,operations:ParameterPatch[]){
-        this.editable();
-        requireCondition(!this.app.simIsRunning(),"Pause the simulator before patching");
-        requireCondition(typeof expectedRevision==="string"&&expectedRevision===this.observeDesign().revision,"REVISION_CONFLICT: inspect get_design again before patching");
+    async patchCircuitAsync(expectedRevision:string,operations:PatchOperation[],signal?:AbortSignal):Promise<PatchResult>{
+        this.requireRevision(expectedRevision);
         requireCondition(Array.isArray(operations)&&operations.length>=1&&operations.length<=256,"Expected 1..256 patch operations");
-        const seen=new Set<object>();
-        const plan=operations.map((op,index)=>{
-            requireCondition(op&&(op.op==="set_parameters"||op.op==="set_ref")&&typeof op.id==="string","Unsupported patch operation at "+index);
-            const elm=this.findTarget(op.id),type=elm.getClassName(),id=this.id(elm),oldRef=identityOf(elm).ref;
-            requireCondition(!seen.has(elm),"Duplicate component in patch; combine edits for "+op.id);
-            seen.add(elm);
-            if(op.op==="set_ref"){
-                requireCondition(validRef(op.ref),"Expected uppercase component ref (letters, digits, underscore; <=64 characters)");
-                return {id,elm,writes:[] as {property:string;old:number;value:number}[],oldRef,newRef:op.ref};
-            }
-            validateParameters(type,op.parameters,elm);
-            const names=Object.keys(op.parameters);
-            requireCondition(names.length>0,"Empty parameter patch");
-            const allowed=batchParameterNames(type),spec=specFor(type)!;
-            const writes=names.map(name=>{
-                requireCondition(allowed.includes(name),"Parameter requires a non-transactional or geometry/state adapter: "+type+"."+name);
-                const property=spec.parameters[name].property??name;
-                const old=elm[property],value=op.parameters[name];
-                requireCondition(typeof old==="number"&&Number.isFinite(old)&&typeof value==="number","Unexpected native parameter representation: "+name);
-                return {property,old,value};
-            });
-            return {id,elm,writes,oldRef,newRef:oldRef};
-        });
-        const proposedRefs=new Map(plan.map(p=>[p.elm,p.newRef]));
-        const finalRefs=new Set<string>();
-        for(const elm of this.app.elmList){const ref=proposedRefs.get(elm)??identityOf(elm).ref;requireCondition(!finalRefs.has(ref),"Duplicate resulting component ref: "+ref);finalRefs.add(ref);}
-        // All foreseeable schema, stale-ID, duplicate, capability and revision
-        // failures have been checked before writing any live property.
-        this.app.undoManager?.pushUndo();
-        try{
-            for(const item of plan){for(const w of item.writes)item.elm[w.property]=w.value;if(item.newRef!==item.oldRef)setElementRef(item.elm,item.newRef);}
-            for(const item of plan)if(item.writes.length)item.elm.setPoints();
-            this.app.setStopElm(null,null);
-            this.app.needAnalyze();
-        }catch(e){
-            for(const item of plan){for(const w of item.writes)item.elm[w.property]=w.old;if(item.newRef!==item.oldRef)setElementRef(item.elm,item.oldRef);}
-            let rollbackError:string|null=null;
-            try{for(const item of plan)if(item.writes.length)item.elm.setPoints();this.app.needAnalyze();}
-            catch(err){rollbackError=err instanceof Error?err.message:String(err);}
-            this.observedDesign=null;
-            throw Error("PATCH_COMMIT_ERROR: parameter values restored; native dynamic state is not a checkpoint. "+String(e)+(rollbackError?"; geometry/restamp recovery failed: "+rollbackError:""));
+        const classes:string[]=[];
+        for(const op of operations){
+            requireCondition(op&&typeof op==="object","Invalid patch operation");
+            if(op.op==="add"||op.op==="replace"){
+                const c=op.component;
+                requireCondition(c&&typeof c.type==="string","Missing component specification");
+                validateParameters(c.type,c.parameters??{});
+                classes.push(c.type==="VoltageElm"?"DCVoltageElm":c.type);
+            }else if(op.op==="connect")classes.push("LabeledNodeElm");
         }
+        this.busy=true;
+        try{await ElementFactory.ensureLoaded(classes);signal?.throwIfAborted();}
+        finally{this.busy=false;}
+        this.requireRevision(expectedRevision);signal?.throwIfAborted();
+        return this.patchCircuit(expectedRevision,operations);
+    }
+    private parameterWrites(elm:any,parameters:Record<string,ParameterValue>):DirectWrite[]{
+        const type=elm.getClassName();
+        validateParameters(type,parameters,elm);
+        const names=Object.keys(parameters);
+        requireCondition(names.length>0,"Empty parameter patch");
+        const allowed=batchParameterNames(type),spec=specFor(type)!;
+        return names.map(name=>{
+            requireCondition(allowed.includes(name),"Parameter requires a non-transactional or geometry/state adapter: "+type+"."+name);
+            const property=spec.parameters[name].property??name;
+            const old=elm[property],value=parameters[name];
+            requireCondition(typeof old==="number"&&Number.isFinite(old)&&typeof value==="number","Unexpected native parameter representation: "+name);
+            return {property,old,value};
+        });
+    }
+    private scalarStructuralElement(elm:any):boolean{
+        const type=elm.getClassName();
+        return Boolean(specFor(type)?.structured)&&!elm.isScopeElm()&&!elm.isRoutedWireElm()&&
+            Array.from({length:elm.getPostCount()},(_,i)=>elm.getPostWidth(i)===1&&(elm.getPost(i)?.z??0)===0).every(Boolean);
+    }
+    patchCircuit(expectedRevision:string,operations:PatchOperation[]):PatchResult{
+        this.requireRevision(expectedRevision);
+        requireCondition(Array.isArray(operations)&&operations.length>=1&&operations.length<=256,"Expected 1..256 patch operations");
+        const original=this.observeDesign().xml,oldList:any[]=[...this.app.elmList];
+        const topologyChanged=operations.some(op=>op&&op.op!=="set_parameters"&&op.op!=="set_ref");
+        if(topologyChanged)requireCondition(this.app.scopeManager.scopeCount===0&&this.app.adjustables.length===0&&this.app.hintType===-1&&!oldList.some(e=>e.isScopeElm()||e.isRoutedWireElm()),"Structural patch currently requires no scopes, sliders, hints or routed wires");
+        const seen=new Set<object>(),edits:LiveEdit[]=[],removed=new Set<any>(),replacements=new Map<any,any>();
+        const detached:any[]=[],appended:any[]=[],connections:Extract<PatchOperation,{op:"connect"}>[]=[];
+        const explicitRefs=new Map<object,string>();
         const warnings:string[]=[];
-        try{this.app.undoManager?.pushUndo();this.app.undoManager?.writeRecoveryToStorage();}
-        catch(e){warnings.push("Patch applied; undo/recovery persistence failed: "+String(e));}
-        this.observedDesign=null;
-        return {applied:true,revision:this.observeDesign().revision,updatedIds:plan.map(p=>p.id),statePolicy:"native parameter writes; paused and marked for reanalysis; not a solver checkpoint",warnings};
+        let installed=false,started=false,success=false;
+        try{
+            const make=(c:PatchComponent,fallbackRef?:string):any=>{
+                requireCondition(c&&typeof c.type==="string","Missing component specification");
+                const ref=c.ref??fallbackRef;
+                requireCondition(validRef(ref),"New component requires a valid ref");
+                const e=this.buildDetached([c])[0];
+                detached.push(e);
+                requireCondition(this.scalarStructuralElement(e),"Only reviewed planar scalar native elements supported");
+                restoreIdentity(e,undefined,ref,true);explicitRefs.set(e,ref);
+                return e;
+            };
+            for(let i=0;i<operations.length;i++){
+                const op=operations[i];
+                requireCondition(op&&typeof op==="object","Invalid patch operation at "+i);
+                if(op.op==="add"){appended.push(make(op.component));continue;}
+                if(op.op==="connect"){connections.push(op);continue;}
+                requireCondition(["set_parameters","set_ref","remove","replace","move"].includes(op.op)&&"id" in op&&typeof op.id==="string","Unsupported patch operation at "+i);
+                const elm=this.findTarget(op.id),identity=identityOf(elm);
+                requireCondition(!seen.has(elm),"Duplicate edit target: "+op.id+"; use one non-connect operation per existing component");
+                seen.add(elm);
+                if(op.op==="remove"||op.op==="replace"){
+                    requireCondition(this.scalarStructuralElement(elm),"Removal/replacement requires a reviewed scalar element: "+identity.ref);
+                    removed.add(elm);
+                    if(op.op==="replace")replacements.set(elm,make(op.component,identity.ref));
+                    continue;
+                }
+                const item:LiveEdit={elm,id:this.id(elm),oldRef:identity.ref,newRef:identity.ref,writes:[]};
+                if(op.op==="set_ref"){
+                    requireCondition(validRef(op.ref),"Invalid component ref");item.newRef=op.ref;
+                }else if(op.op==="set_parameters")item.writes=this.parameterWrites(elm,op.parameters);
+                else if(op.op==="move"){
+                    // Translation only, using a narrow source-reviewed geometry
+                    // adapter. Do not promise that wires follow moving endpoints.
+                    requireCondition(this.scalarStructuralElement(elm)&&["r","c","l","v","R","g","w","ln"].includes(elm.getXmlDumpType()),"Translation not reviewed for "+identity.ref);
+                    coordinate(op.dx);coordinate(op.dy);
+                    requireCondition(op.dx!==0||op.dy!==0,"Empty translation");
+                    const before:Position={x:elm.x,y:elm.y,x2:elm.x2,y2:elm.y2};
+                    for(const v of [before.x+op.dx,before.y+op.dy,before.x2+op.dx,before.y2+op.dy])coordinate(v);
+                    const ports=Array.from({length:elm.getPostCount()},(_,pin)=>{
+                        const p=elm.getPost(pin);requireCondition(p,"Missing native port");
+                        coordinate(p.x+op.dx);coordinate(p.y+op.dy);
+                        return {x:p.x+op.dx,y:p.y+op.dy,z:p.z??0,width:elm.getPostWidth(pin)};
+                    });
+                    item.move={dx:op.dx,dy:op.dy,before,ports};
+                }
+                edits.push(item);
+            }
+            const finalList:any[]=oldList.flatMap(e=>removed.has(e)?(replacements.has(e)?[replacements.get(e)]:[]):[e]).concat(appended);
+            const editByElm=new Map(edits.map(e=>[e.elm,e]));
+            const targetByRef=new Map<string,any>(),targetByUid=new Map<string,any>(),targetById=new Map<string,any>();
+            ensureIdentities(detached);
+            for(const e of finalList){
+                const identity=identityOf(e),ref=editByElm.get(e)?.newRef??explicitRefs.get(e)??identity.ref;
+                requireCondition(!targetByRef.has(ref),"Duplicate resulting component ref: "+ref);
+                requireCondition(!targetByUid.has(identity.uid),"Duplicate resulting component UID");
+                targetByRef.set(ref,e);targetByUid.set(identity.uid,e);
+                if(oldList.includes(e))targetById.set(this.id(e),e);
+            }
+            const portAt=(e:any,pin:number)=>{
+                requireCondition(Number.isInteger(pin)&&pin>=0&&pin<e.getPostCount()&&e.getPostWidth(pin)===1,"Invalid or non-scalar pin");
+                const p=editByElm.get(e)?.move?.ports[pin]??e.getPost(pin);
+                requireCondition(p&&(p.z??0)===0,"Unsupported native pin");
+                coordinate(p.x);coordinate(p.y);return {x:p.x as number,y:p.y as number};
+            };
+            const existingLabels=new Set<string>();
+            for(const e of finalList)if(e.isLabeledNodeElm()&&e.getPostCount()===1&&e.getPostWidth(0)===1){
+                const p=portAt(e,0);existingLabels.add(JSON.stringify([e.getName(),p.x,p.y]));
+            }
+            let requestedPins=0;
+            for(const op of connections){
+                requireCondition(validNetName(op.name)&&Array.isArray(op.pins)&&op.pins.length>=1,"Invalid connect operation");
+                requestedPins+=op.pins.length;requireCondition(requestedPins<=256,"Maximum 256 connect pins per patch");
+                for(const ref of op.pins){
+                    requireCondition(ref&&typeof ref.id==="string","Invalid connect target");
+                    const e=targetByRef.get(ref.id)??targetByUid.get(ref.id)??targetById.get(ref.id);
+                    requireCondition(e,"Unknown final connect target: "+ref.id);
+                    requireCondition(this.scalarStructuralElement(e),"Connect target requires reviewed scalar element");
+                    const p=portAt(e,ref.pin),key=JSON.stringify([op.name,p.x,p.y]);
+                    if(existingLabels.has(key))continue;
+                    coordinate(p.x+48);
+                    const label=this.makeLabel({name:op.name,x:p.x,y:p.y,x2:p.x+48,y2:p.y});
+                    detached.push(label);finalList.push(label);existingLabels.add(key);
+                }
+            }
+            requireCondition(finalList.length<=10000,"Patch exceeds 10000 elements");
+            // Complete deterministic preflight precedes any live mutation.
+            this.requireRevision(expectedRevision);
+            const removedRecords:PatchIdentity[]=[...removed].map(e=>({id:this.id(e),...identityOf(e)}));
+            this.app.undoManager?.pushUndo();
+            started=true;
+            for(const item of edits){
+                for(const w of item.writes)item.elm[w.property]=w.value;
+                if(item.newRef!==item.oldRef)setElementRef(item.elm,item.newRef);
+                if(item.move){
+                    const m=item.move,p=m.before;
+                    item.elm.setPosition(p.x+m.dx,p.y+m.dy,p.x2+m.dx,p.y2+m.dy);
+                    requireCondition(item.elm.getPostCount()===m.ports.length&&m.ports.every((expected,pin)=>{
+                        const actual=item.elm.getPost(pin);
+                        return actual&&actual.x===expected.x&&actual.y===expected.y&&(actual.z??0)===expected.z&&item.elm.getPostWidth(pin)===expected.width;
+                    }),"Native translation did not reproduce planned pin geometry");
+                }else if(item.writes.length)item.elm.setPoints();
+            }
+            if(topologyChanged){
+                this.app.mouse?.clearPostSelection();
+                // Replace in place to preserve the UI's elmList reference.
+                this.app.elmList.splice(0,this.app.elmList.length,...finalList);installed=true;
+                for(const e of removed){
+                    if(e.isMouseElm())this.app.mouse.setMouseElm(null);
+                    if(this.app.mouse.menuElm===e)this.app.mouse.menuElm=null;
+                    e.delete();
+                }
+                ensureIdentities(this.app.elmList);
+            }
+            this.app.setStopElm(null,null);this.app.needAnalyze();
+            success=true;
+            const revision=this.recordCommit(warnings);
+            return {applied:true,revision,updatedIds:edits.map(e=>e.id),added:detached.map(e=>({id:this.id(e),...identityOf(e)})),removed:removedRecords,topologyChanged,warnings,
+                statePolicy:topologyChanged?"Native in-place transaction; untouched instances/UIDs retained, replaced elements get new UID/live ID, literal translations do not drag connected wires, reanalysis required":"Native parameter/ref writes; paused, reanalysis required; not a solver checkpoint"};
+        }catch(e){
+            if(!started)throw e;
+            this.observedDesign=null;
+            if(topologyChanged){
+                try{this.app.loader.readCircuitNow(original,0);this.app.setSimRunning(false);}
+                catch(rollback){throw Error("PATCH_COMMIT_ERROR: native XML rollback failed: "+String(rollback)+"; original error "+String(e));}
+                throw Error("PATCH_COMMIT_ERROR: previous native XML reloaded; live IDs/dynamic state may have changed: "+String(e));
+            }
+            let rollbackError:string|null=null;
+            try{
+                for(const item of edits){for(const w of item.writes)item.elm[w.property]=w.old;if(item.newRef!==item.oldRef)setElementRef(item.elm,item.oldRef);}
+                for(const item of edits)if(item.writes.length)item.elm.setPoints();
+                this.app.needAnalyze();
+            }catch(err){rollbackError=String(err);}
+            throw Error("PATCH_COMMIT_ERROR: direct rollback attempted; not a solver checkpoint. "+String(e)+(rollbackError?"; recovery failed: "+rollbackError:""));
+        }finally{
+            if(!success&&!installed)for(const e of detached)e.delete();
+        }
+    }
+    analyzeCircuit():AnalyzeResult{
+        this.editable();
+        requireCondition(!this.app.simIsRunning(),"Pause before static analysis");
+        const design=this.observeDesign(),rows:StaticElement[]=[];
+        let count=0;
+        for(const e of this.app.elmList){
+            const identity=identityOf(e),type=e.getClassName(),tag=e.getXmlDumpType(),n=e.getPostCount();
+            count+=n;requireCondition(count<=20000,"Static analysis exceeds 20000 port budget");
+            // Explicit source-reviewed types, not generic isWireEquivalent:
+            // e.g. closed switches and composite internal wires need adapters.
+            let kind:StaticElement["kind"]="unsupported";
+            if(tag==="g"&&e.isGroundElm())kind="ground";
+            else if(tag==="ln"&&e.isLabeledNodeElm())kind="label";
+            else if(tag==="w"&&e.isWireElm()&&!e.isRoutedWireElm())kind="wire";
+            else if(["r","c","l","v","R","d","z","LED","as","as2","a","Comparator","VCVS","VCCS","x"].includes(tag)&&!e.isRemovableWire())kind="device";
+            const ports=Array.from({length:n},(_,pin)=>{
+                const p=e.getPost(pin);return {pin,x:p?.x??NaN,y:p?.y??NaN,z:p?.z??0,width:e.getPostWidth(pin)};
+            });
+            const row:StaticElement={id:this.id(e),...identity,type,kind,ports};
+            if(kind==="label"&&n===1)row.label=e.labelKey(0);
+            if(tag==="R"&&kind==="device"&&n===1)row.implicitReference=true;
+            if(kind==="device"&&(tag==="v"||tag==="R")&&e.waveform===0&&e.internalResistance===0&&Number.isFinite(e.maxVoltage)&&Number.isFinite(e.bias)&&n===(tag==="R"?1:2))
+                row.dcSource={negativePin:tag==="R"?null:0,positivePin:tag==="R"?0:1,voltage:e.maxVoltage+e.bias};
+            rows.push(row);
+        }
+        return {...analyzeStatic(rows),revision:design.revision,source:"read-only native external pin coordinates, plain scalar wire endpoints, label keys and explicit grounds",
+            limitations:"No solver execution or state mutation. Coverage is limited to the listed scalar connectivity rules; no wire crossings, internal composite closure, bus propagation, AC/source loops, nonlinear or full floating-path analysis. Candidate dangling pins and reference hints are not proof of faults; use query_topology after solving for native node assignments."};
     }
     queryTopology():TopologyResult{
         this.editable();
@@ -395,7 +571,7 @@ export class AgentCircuitAPI {
     }
     catalog() {
         return { structured: structuredRules, reviewedTypes:Object.keys(specs), xmlTypes: Array.from(CirSim.xmlDumpTypeMap, ([xmlType, type]) => ({xmlType, type})),
-            lazyTypes: ElementFactory.lazyClassNames(), modelFamilies:listModels(undefined,0,1).families.map(({models,...f})=>f), patchCapabilities:{operations:["set_parameters","set_ref"],maxOperations:256,requiresPaused:true,requiresRevision:true} };
+            lazyTypes: ElementFactory.lazyClassNames(), modelFamilies:listModels(undefined,0,1).families.map(({models,...f})=>f), patchCapabilities:{operations:["set_parameters","set_ref","add","remove","replace","move","connect"],maxOperations:256,requiresPaused:true,requiresRevision:true,structuralScope:"reviewed scalar; no scopes/sliders/hints/routed wires; literal move; replace creates new UID"} };
     }
     describeComponents(types:string[]){
         requireCondition(Array.isArray(types)&&types.length>=1&&types.length<=16&&types.every(t=>typeof t==="string"),"Expected 1..16 component types or XML tags");
@@ -762,7 +938,9 @@ export class AgentCircuitAPI {
     }
     publicAPI() {
         return {
-            version: 8,
+            version: 9,
+            analyzeCircuit:()=>this.analyzeCircuit(),
+            patchCircuitAsync:(expectedRevision:string,operations:PatchOperation[],signal?:AbortSignal)=>this.patchCircuitAsync(expectedRevision,operations,signal),
             buildCircuit:(request:BuildRequest,signal?:AbortSignal)=>this.buildCircuit(request,signal),
             saveSnapshot:(name:string,includeXml?:boolean)=>this.saveSnapshot(name,includeXml),
             listSnapshots:()=>this.listSnapshots(),
@@ -772,7 +950,7 @@ export class AgentCircuitAPI {
             queryTopology:()=>this.queryTopology(),
             listModels:(family?:string,offset?:number,limit?:number)=>listModels(family,offset,limit),
             getDesign:(options?:Parameters<AgentCircuitAPI["getDesign"]>[0])=>this.getDesign(options),
-            patchCircuit:(expectedRevision:string,operations:ParameterPatch[])=>this.patchCircuit(expectedRevision,operations),
+            patchCircuit:(expectedRevision:string,operations:PatchOperation[])=>this.patchCircuit(expectedRevision,operations),
             status: () => this.status(),
             getCircuit: () => this.app.dumpCircuit(),
             loadCircuit: (text: string,validation?:ValidationMode) => this.loadCircuit(text,validation),

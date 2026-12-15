@@ -266,7 +266,41 @@ try {
         const rcBase=a.saveSnapshot("RC design");
         const rcRun=await a.simulateTransient({duration:.005,mode:"fast",start:"reset",signals:["V(RC_OUT)"],measurements:[{signal:"V(RC_OUT)",metrics:["max"]}]});
         check(rcRun.targetReached&&rcRun.measurements[0].values.max>4.9&&a.diffCircuit(rcBase.snapshot.snapshotId).delta.equal,"dynamic capacitor state excluded from design diff");
-        return {first,second,count,dc:run3.measurements[0].values,ac:acMetrics,knowledge:"PASS",validation:"PASS",complexEdit:"PASS",preview:"PASS",switchPower:"PASS",timerFree:"PASS",continuation:"PASS",diodeModels:"PASS",modelFamilies:"PASS",parameterPatch:"PASS",identity:"PASS",nativeTopology:"PASS",revisionAppend:"PASS",structuredBuild:"PASS",designSnapshot:"PASS",designDiff:"PASS",labelEdit:"PASS",interactive:ac.performance,fast:fastAc.performance};
+        // Mixed topology transaction using the real native simulator.
+        await a.loadCircuit('<cir ts="5e-6"/>',"strict");
+        const mixedBase=await a.buildCircuit({expectedRevision:a.getDesign({pause:true}).revision,components:buildComponents,nets:buildNets});
+        const initialMixed=a.getDesign({includeXml:true}),oldTop=mixedBase.components.find(e=>e.ref==="R1"),oldBottom=mixedBase.components.find(e=>e.ref==="R2"),oldV=mixedBase.components.find(e=>e.ref==="V1");
+        const beforeStatic=a.analyzeCircuit();
+        check(beforeStatic.coverage==="reviewed_scalar"&&beforeStatic.counts.errors===0&&a.getCircuit()===initialMixed.xml,"read-only static graph before solving");
+        const outTopLabel=a.listComponents().find(e=>e.label==="OUT_BUILD"&&e.ports[0].x===a.listComponents().find(c=>c.uid===oldTop.uid).ports[1].x&&e.ports[0].y===a.listComponents().find(c=>c.uid===oldTop.uid).ports[1].y);
+        const r2Before=a.listComponents().find(e=>e.uid===oldBottom.uid);
+        const r2Labels=a.listComponents().filter(e=>e.label&&e.ports.some(p=>r2Before.ports.some(q=>p.x===q.x&&p.y===q.y)));
+        check(outTopLabel&&r2Labels.length===2,"transaction fixture labels");
+        let invalidMixed=false;
+        try{await a.patchCircuitAsync(initialMixed.revision,[{op:"remove",id:oldTop.uid},{op:"add",component:{ref:"R3",type:"ResistorElm",x:160,y:600,x2:256,y2:600,parameters:{resistance:1000}}},{op:"connect",name:"INVALID",pins:[{id:"R3",pin:99}]}]);}catch{invalidMixed=true;}
+        check(invalidMixed&&a.getCircuit()===initialMixed.xml&&a.listComponents().some(e=>e.id===oldTop.id),"invalid mixed plan no partial commit");
+        const mixed=await a.patchCircuitAsync(initialMixed.revision,[
+            {op:"set_parameters",id:oldTop.uid,parameters:{resistance:2000}},
+            {op:"replace",id:oldBottom.uid,component:{type:"ResistorElm",x:64,y:800,x2:160,y2:800,parameters:{resistance:2000}}},
+            ...r2Labels.map(e=>({op:"remove",id:e.uid})),
+            {op:"move",id:outTopLabel.uid,dx:0,dy:512},
+            {op:"connect",name:"OUT_BUILD",pins:[{id:"R1",pin:1},{id:"R2",pin:0}]},
+            {op:"connect",name:"GND_BUILD",pins:[{id:"R2",pin:1}]},
+            {op:"add",component:{ref:"R_EXTRA",type:"ResistorElm",x:800,y:800,x2:896,y2:800,parameters:{resistance:4000}}},
+            {op:"connect",name:"OUT_BUILD",pins:[{id:"R_EXTRA",pin:0}]},
+            {op:"connect",name:"GND_BUILD",pins:[{id:"R_EXTRA",pin:1}]}
+        ]);
+        check(mixed.applied&&mixed.topologyChanged&&mixed.removed.some(e=>e.uid===oldBottom.uid)&&mixed.added.some(e=>e.ref==="R2"&&e.uid!==oldBottom.uid),"mixed replace identity contract");
+        const afterMixed=a.listComponents();
+        check(afterMixed.some(e=>e.id===oldV.id&&e.uid===oldV.uid)&&afterMixed.some(e=>e.id===oldTop.id&&e.uid===oldTop.uid&&e.parameters.resistance===2000),"retained live identities");
+        const mixedRun=await a.simulateTransient({duration:.001,start:"reset",mode:"fast",signals:["V(OUT_BUILD)"],measurements:[{signal:"V(OUT_BUILD)",metrics:["mean"]}]});
+        check(mixedRun.targetReached&&Math.abs(mixedRun.measurements[0].values.mean-2.4)<.02,"mixed topology divider 2.4 V "+JSON.stringify(mixedRun.measurements));
+        const mixedGraph=a.queryTopology();
+        check(mixedGraph.available&&mixedGraph.nets.some(n=>n.terminals.some(t=>t.ref==="R_EXTRA"&&t.pin===0)&&n.terminals.some(t=>t.ref==="R1"&&t.pin===1)),"native topology after mixed edit");
+        await a.loadCircuit('<cir><R x="64 64 64 32" f="0" wf="0" maxv="5"/><R x="64 64 96 64" f="0" wf="0" maxv="3"/><r x="64 64 160 64" f="0" r="1000"/><R x="256 64 256 32" f="0" wf="0" maxv="2"/><g x="256 64 256 96" f="0"/></cir>',"strict");
+        const faultXml=a.getCircuit(),fault=a.analyzeCircuit();
+        check(fault.issues.some(i=>i.code==="CONFLICTING_IDEAL_DC_SOURCES")&&fault.issues.some(i=>i.code==="IDEAL_DC_SOURCE_SHORT")&&fault.issues.some(i=>i.code==="DANGLING_PIN_CANDIDATE")&&a.getCircuit()===faultXml,"static fault detection without solving");
+        return {first,second,count,dc:run3.measurements[0].values,ac:acMetrics,knowledge:"PASS",validation:"PASS",complexEdit:"PASS",preview:"PASS",switchPower:"PASS",timerFree:"PASS",continuation:"PASS",diodeModels:"PASS",modelFamilies:"PASS",parameterPatch:"PASS",identity:"PASS",nativeTopology:"PASS",revisionAppend:"PASS",structuredBuild:"PASS",designSnapshot:"PASS",designDiff:"PASS",labelEdit:"PASS",mixedPatch:"PASS",staticAnalysis:"PASS",interactive:ac.performance,fast:fastAc.performance};
     })()`);
     console.log("Agent bridge smoke PASS", result);
 } finally {

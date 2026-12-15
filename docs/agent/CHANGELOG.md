@@ -64,3 +64,12 @@
 - Revision-guarded connect, explicit scalar label removal with narrow native cleanup constraints.
 - Bounded page-local design snapshots/restore and UID-based native design diff; new design-only serializer omits dynamic dumpXmlState and drifting external scopes. Full native restore, not a solver checkpoint.
 - Added unit tests and browser regressions for invalid build, actual divider solve, restore/diff/reconnect, and dynamic RC comparison. Pending CI; full mixed structural patch, copy/undo UI and electrical DRC still deferred.
+
+
+- CI [#27](https://github.com/auto-void/circuitjs1/actions/runs/49612591912) at 962c49b succeeded on first build: 258 unit passed (2 skipped), 11 native smoke, structuredBuild/designSnapshot/designDiff/labelEdit PASS and existing integration/FPK; old release unchanged.
+
+## Unreleased engineering foundation — slice 4
+
+- Unified mixed revision-checked patch (reviewed add/remove/replace, literal move, named-net connect, existing parameter/ref edits), detached preflight and in-place native commit, limited XML rollback semantics. Native async class preparation and cancellation boundary.
+- Read-only scalar static connectivity/ideal DC source diagnostics before simulation, advisory dangling/reference checks and explicit coverage.
+- Added pure analysis tests plus real mixed native circuit and nonmutating failure tests. Pending CI, no new release.
